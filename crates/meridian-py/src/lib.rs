@@ -169,7 +169,7 @@ impl PyFittedModel {
     /// 収束診断・ROI/mROI/貢献度の分析レポートを JSON 文字列として返す（GIL 解放）。
     #[pyo3(signature = (marginal_step = 0.01))]
     fn analyze_json(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let constrained = self.get_constrained().map_err(to_py_err)?;
             let report = analyze_posterior(
                 &self.inner.input,
@@ -187,7 +187,7 @@ impl PyFittedModel {
     /// `mmm-studio` 互換の `channel_metrics.csv` 文字列を返す（GIL 解放）。
     #[pyo3(signature = (marginal_step = 0.01))]
     fn channel_metrics_csv(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let constrained = self.get_constrained().map_err(to_py_err)?;
             let report = analyze_posterior(
                 &self.inner.input,
@@ -224,7 +224,7 @@ impl PyFittedModel {
         max_multiplier: f64,
         budget_bins: usize,
     ) -> PyResult<String> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let constrained = self.get_constrained().map_err(to_py_err)?;
             let grid = ResponseGrid::build(
                 &self.inner.input,
@@ -289,7 +289,7 @@ fn fit_csv(
     let data_config_json = data_config_json.to_string();
     let spec_json = spec_json.map(|s| s.to_string());
 
-    py.allow_threads(move || {
+    py.detach(move || {
         let (input, spec) = parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
             .map_err(to_py_err)?;
         let backend = CpuF64Backend::new(&input, spec.clone(), None).map_err(to_py_err)?;
@@ -446,7 +446,7 @@ fn sample_prior_json(
     let data_config_json = data_config_json.to_string();
     let spec_json = spec_json.map(|s| s.to_string());
 
-    py.allow_threads(move || {
+    py.detach(move || {
         let (input, spec) = parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
             .map_err(to_py_err)?;
         let backend = CpuF64Backend::new(&input, spec, None).map_err(to_py_err)?;
