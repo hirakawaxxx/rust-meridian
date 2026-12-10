@@ -8,9 +8,13 @@ on:
         type: boolean
         default: true
       cases:
-        description: 'Comma-separated cases to run (small, medium, large)'
+        description: 'Comma-separated cases (small, medium, large, full_3y, full_4y, official_geo_all)'
         type: string
-        default: 'small,medium,large'
+        default: 'small,medium,large,full_3y,full_4y,official_geo_all'
+      repeats:
+        description: 'Number of repetitions per case (median reported)'
+        type: string
+        default: '1'
       seed:
         description: 'Random seed'
         type: string
@@ -23,7 +27,7 @@ jobs:
   benchmark:
     name: cpu-benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -56,6 +60,7 @@ jobs:
       - name: Run CPU benchmark suite
         env:
           BENCH_CASES: ${{ inputs.cases }}
+          BENCH_REPEATS: ${{ inputs.repeats }}
           BENCH_SEED: ${{ inputs.seed }}
           WITH_OFFICIAL: ${{ inputs.with_official }}
         run: |
@@ -64,6 +69,7 @@ jobs:
             .bench-venv/bin/python scripts/compare_meridian.py \
               --suite \
               --cases "$BENCH_CASES" \
+              --repeats "$BENCH_REPEATS" \
               --seed "$BENCH_SEED" \
               --with-official \
               --out-json benchmark-results/official_vs_rust.json \
@@ -73,6 +79,7 @@ jobs:
             python3 scripts/compare_meridian.py \
               --suite \
               --cases "$BENCH_CASES" \
+              --repeats "$BENCH_REPEATS" \
               --seed "$BENCH_SEED" \
               --out-json benchmark-results/rust_only.json \
               --out-csv benchmark-results/rust_only.csv \
