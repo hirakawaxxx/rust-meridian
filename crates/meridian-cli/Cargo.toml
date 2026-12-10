@@ -1,0 +1,19 @@
+[package]
+name = "meridian-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rust-meridian"
+path = "src/main.rs"
+
+[dependencies]
+meridian-analysis.workspace = true
+meridian-backend.workspace = true
+meridian-data.workspace = true
+meridian-model.workspace = true
+meridian-sampler.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

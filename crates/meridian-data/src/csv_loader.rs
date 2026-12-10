@@ -1,0 +1,341 @@
+//! ロング形式（縦持ち）CSV から `InputData` を構築するローダー。
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use crate::{Array2D, Array3D, DataError, InputData};
+
+/// CSV の各列と Meridian 変数の対応定義。
+#[derive(Debug, Clone)]
+pub struct CsvSchema {
+    /// 地域列名。`None` の場合は全国単一モデル（単一地域 `"national"`）として読み込む。
+    pub geo_column: Option<String>,
+    /// 時点列名（辞書順で時系列昇順になる形式、例: `YYYY-MM-DD`）。
+    pub time_column: String,
+    /// 成果指標（KPI）列名。
+    pub kpi_column: String,
+    /// 地域人口列名。`None` の場合は全地域 `1.0` として扱う。
+    pub population_column: Option<String>,
+    /// KPI 1 単位あたりの収益列名（任意）。
+    pub revenue_per_kpi_column: Option<String>,
+    /// チャネルごとの `(チャネル名, 投下量列名, 広告費列名)` の組。
+    pub media_channels: Vec<MediaColumnSpec>,
+    /// 統制変数の列名リスト。
+    pub control_columns: Vec<String>,
+}
+
+/// 1 つの有料メディアチャネルに対応する CSV 列指定。
+#[derive(Debug, Clone)]
+pub struct MediaColumnSpec {
+    pub channel_name: String,
+    pub media_column: String,
+    pub spend_column: String,
+}
+
+/// ファイルパスからロング形式 CSV を読み込み、`InputData` を構築・検証する。
+pub fn load_csv_from_path(path: impl AsRef<Path>, schema: &CsvSchema) -> Result<InputData, DataError> {
+    let file = File::open(path.as_ref())
+        .map_err(|e| DataError::IoError(format!("{}: {e}", path.as_ref().display())))?;
+    load_csv_from_reader(BufReader::new(file), schema)
+}
+
+/// 文字列の CSV 内容から `InputData` を構築・検証する。
+pub fn load_csv_from_str(csv_text: &str, schema: &CsvSchema) -> Result<InputData, DataError> {
+    load_csv_from_reader(csv_text.as_bytes(), schema)
+}
+
+/// `BufRead` からロング形式 CSV を読み込み、`InputData` を構築・検証する。
+pub fn load_csv_from_reader<R: BufRead>(
+    reader: R,
+    schema: &CsvSchema,
+) -> Result<InputData, DataError> {
+    let mut lines = reader.lines();
+    let header_line = loop {
+        match lines.next() {
+            Some(Ok(line)) if !line.trim().is_empty() => break line,
+            Some(Ok(_)) => continue,
+            Some(Err(e)) => return Err(DataError::IoError(e.to_string())),
+            None => return Err(DataError::CsvParseError("CSV が空です".into())),
+        }
+    };
+
+    let headers = parse_csv_line(&header_line)?;
+    let col_index: HashMap<&str, usize> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.as_str(), i))
+        .collect();
+
+    let find_col = |name: &str| -> Result<usize, DataError> {
+        col_index
+            .get(name)
+            .copied()
+            .ok_or_else(|| DataError::CsvParseError(format!("必須列 '{name}' がヘッダに見つかりません")))
+    };
+
+    let geo_idx = schema.geo_column.as_deref().map(find_col).transpose()?;
+    let time_idx = find_col(&schema.time_column)?;
+    let kpi_idx = find_col(&schema.kpi_column)?;
+    let pop_idx = schema
+        .population_column
+        .as_deref()
+        .map(find_col)
+        .transpose()?;
+    let rpk_idx = schema
+        .revenue_per_kpi_column
+        .as_deref()
+        .map(find_col)
+        .transpose()?;
+
+    let mut media_indices = Vec::with_capacity(schema.media_channels.len());
+    for spec in &schema.media_channels {
+        media_indices.push((find_col(&spec.media_column)?, find_col(&spec.spend_column)?));
+    }
+
+    let mut control_indices = Vec::with_capacity(schema.control_columns.len());
+    for name in &schema.control_columns {
+        control_indices.push(find_col(name)?);
+    }
+
+    // パース済み行を収集
+    struct ParsedRow {
+        geo: String,
+        time: String,
+        kpi: f64,
+        population: f64,
+        rpk: Option<f64>,
+        media: Vec<f64>,
+        spend: Vec<f64>,
+        controls: Vec<f64>,
+    }
+
+    let mut rows = Vec::new();
+    let mut geo_set = BTreeSet::new();
+    let mut time_set = BTreeSet::new();
+
+    for (line_no, line_res) in lines.enumerate() {
+        let line = line_res.map_err(|e| DataError::IoError(e.to_string()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields = parse_csv_line(&line)?;
+        if fields.len() != headers.len() {
+            return Err(DataError::CsvParseError(format!(
+                "{} 行目の列数がヘッダと一致しません: expected={}, actual={}",
+                line_no + 2,
+                headers.len(),
+                fields.len()
+            )));
+        }
+
+        let parse_f64 = |idx: usize, col_name: &str| -> Result<f64, DataError> {
+            fields[idx].trim().parse::<f64>().map_err(|e| {
+                DataError::CsvParseError(format!(
+                    "{} 行目 列 '{col_name}' の数値パース失敗 ('{}'): {e}",
+                    line_no + 2,
+                    fields[idx]
+                ))
+            })
+        };
+
+        let geo = match geo_idx {
+            Some(i) => fields[i].trim().to_string(),
+            None => "national".to_string(),
+        };
+        let time = fields[time_idx].trim().to_string();
+        let kpi = parse_f64(kpi_idx, &schema.kpi_column)?;
+        let population = match pop_idx {
+            Some(i) => parse_f64(i, schema.population_column.as_deref().unwrap_or("population"))?,
+            None => 1.0,
+        };
+        let rpk = match rpk_idx {
+            Some(i) => Some(parse_f64(
+                i,
+                schema.revenue_per_kpi_column.as_deref().unwrap_or("revenue_per_kpi"),
+            )?),
+            None => None,
+        };
+
+        let mut media = Vec::with_capacity(media_indices.len());
+        let mut spend = Vec::with_capacity(media_indices.len());
+        for (ch_i, &(m_i, s_i)) in media_indices.iter().enumerate() {
+            media.push(parse_f64(m_i, &schema.media_channels[ch_i].media_column)?);
+            spend.push(parse_f64(s_i, &schema.media_channels[ch_i].spend_column)?);
+        }
+
+        let mut controls = Vec::with_capacity(control_indices.len());
+        for (c_i, &col_i) in control_indices.iter().enumerate() {
+            controls.push(parse_f64(col_i, &schema.control_columns[c_i])?);
+        }
+
+        geo_set.insert(geo.clone());
+        time_set.insert(time.clone());
+        rows.push(ParsedRow {
+            geo,
+            time,
+            kpi,
+            population,
+            rpk,
+            media,
+            spend,
+            controls,
+        });
+    }
+
+    if rows.is_empty() {
+        return Err(DataError::CsvParseError("CSV にデータ行がありません".into()));
+    }
+
+    let geos: Vec<String> = geo_set.into_iter().collect();
+    let times: Vec<String> = time_set.into_iter().collect();
+    let g = geos.len();
+    let t = times.len();
+    let m = schema.media_channels.len();
+    let c = schema.control_columns.len();
+
+    let geo_to_idx: HashMap<&str, usize> = geos
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let time_to_idx: HashMap<&str, usize> = times
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+
+    let mut seen = vec![false; g * t];
+    let mut kpi = Array2D::zeros(g, t);
+    let mut revenue_per_kpi = rpk_idx.map(|_| Array2D::zeros(g, t));
+    let mut population = vec![None::<f64>; g];
+    let mut media = Array3D::zeros(g, t, m);
+    let mut media_spend = Array3D::zeros(g, t, m);
+    let mut controls = if c > 0 {
+        Some(Array3D::zeros(g, t, c))
+    } else {
+        None
+    };
+
+    for row in rows {
+        let gi = geo_to_idx[row.geo.as_str()];
+        let ti = time_to_idx[row.time.as_str()];
+        let cell = gi * t + ti;
+        if seen[cell] {
+            return Err(DataError::ValidationError(format!(
+                "重複する (geo='{}', time='{}') 行が存在します",
+                row.geo, row.time
+            )));
+        }
+        seen[cell] = true;
+
+        kpi.set(gi, ti, row.kpi);
+        if let (Some(rpk_arr), Some(rpk_val)) = (revenue_per_kpi.as_mut(), row.rpk) {
+            rpk_arr.set(gi, ti, rpk_val);
+        }
+        match population[gi] {
+            None => population[gi] = Some(row.population),
+            Some(prev) if (prev - row.population).abs() > 1e-9 => {
+                return Err(DataError::ValidationError(format!(
+                    "地域 '{}' の population が時点間で一致しません ({prev} vs {})",
+                    row.geo, row.population
+                )));
+            }
+            Some(_) => {}
+        }
+        for mi in 0..m {
+            media.set(gi, ti, mi, row.media[mi]);
+            media_spend.set(gi, ti, mi, row.spend[mi]);
+        }
+        if let Some(ctrl_arr) = controls.as_mut() {
+            for ci in 0..c {
+                ctrl_arr.set(gi, ti, ci, row.controls[ci]);
+            }
+        }
+    }
+
+    if let Some(missing_idx) = seen.iter().position(|&v| !v) {
+        let gi = missing_idx / t;
+        let ti = missing_idx % t;
+        return Err(DataError::ValidationError(format!(
+            "欠損している (geo='{}', time='{}') セルがあります",
+            geos[gi], times[ti]
+        )));
+    }
+
+    let input = InputData {
+        geos,
+        media_times: times.clone(),
+        times,
+        media_channels: schema
+            .media_channels
+            .iter()
+            .map(|s| s.channel_name.clone())
+            .collect(),
+        control_variables: schema.control_columns.clone(),
+        kpi,
+        revenue_per_kpi,
+        population: population
+            .into_iter()
+            .map(|v| v.unwrap_or(1.0))
+            .collect(),
+        media,
+        media_spend,
+        controls,
+        rf_channels: Vec::new(),
+        reach: None,
+        frequency: None,
+        rf_spend: None,
+        organic_media_channels: Vec::new(),
+        organic_media: None,
+        non_media_treatments: Vec::new(),
+        non_media_data: None,
+    };
+
+    input.validate()?;
+    Ok(input)
+}
+
+/// 1 行の CSV を RFC 4180 の基本規則（ダブルクォートおよび `""` エスケープ）に従って分割する。
+fn parse_csv_line(line: &str) -> Result<Vec<String>, DataError> {
+    let line = line.trim_end_matches('\r');
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else {
+            match ch {
+                ',' => {
+                    fields.push(std::mem::take(&mut current));
+                }
+                '"' if current.is_empty() => {
+                    in_quotes = true;
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+
+    if in_quotes {
+        return Err(DataError::CsvParseError(
+            "閉じられていないダブルクォートがあります".into(),
+        ));
+    }
+
+    fields.push(current);
+    Ok(fields)
+}

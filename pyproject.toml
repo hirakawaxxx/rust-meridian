@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rust-meridian"
+version = "0.1.0"
+description = "Rust implementation of Google Meridian MMM with Python bindings"
+requires-python = ">=3.10"
+
+[tool.maturin]
+manifest-path = "crates/meridian-py/Cargo.toml"
+features = ["extension-module"]
+module-name = "rust_meridian"

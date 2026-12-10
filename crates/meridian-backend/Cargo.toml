@@ -1,0 +1,11 @@
+[package]
+name = "meridian-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meridian-data.workspace = true
+meridian-model.workspace = true
+serde.workspace = true
+thiserror.workspace = true

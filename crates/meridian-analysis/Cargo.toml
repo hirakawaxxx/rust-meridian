@@ -1,0 +1,15 @@
+[package]
+name = "meridian-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meridian-backend.workspace = true
+meridian-data.workspace = true
+meridian-model.workspace = true
+meridian-sampler.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

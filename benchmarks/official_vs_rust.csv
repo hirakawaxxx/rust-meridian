@@ -1,0 +1,4 @@
+case,geos,times,n_obs,knots,chains,warmup,draws,total_posterior_draws,dim,rust_fit_sec,rust_analyze_sec,rust_optimize_sec,rust_total_sec,rust_max_r_hat,rust_min_ess,rust_divergences,official_fit_sec,official_analyze_sec,official_optimize_sec,official_total_sec,speedup_fit,speedup_analyze,speedup_optimize,speedup_total
+small,4,52,208,6,4,500,500,2000,27,1.5314,0.014,0.0076,1.553,1.0256,248.7,10,14.4641,0.5595,4.8078,19.8315,9.45,39.96,632.61,12.77
+medium,10,104,1040,12,4,1000,1000,4000,51,7.8169,0.0823,0.0779,7.9771,1.0074,735.0,2,62.0729,0.5919,13.4009,76.0657,7.94,7.19,172.03,9.54
+large,25,104,2600,20,4,1000,1000,4000,104,12.4445,0.1598,0.1598,12.7641,1.014,263.2,2,133.5208,0.7038,7.3307,141.5553,10.73,4.4,45.87,11.09

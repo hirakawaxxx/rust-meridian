@@ -1,0 +1,197 @@
+[
+  {
+    "case": "small",
+    "geos": 4,
+    "times": 52,
+    "n_obs": 208,
+    "knots": 6,
+    "max_lag": 4,
+    "chains": 4,
+    "warmup": 500,
+    "draws": 500,
+    "total_posterior_draws": 2000,
+    "dim": 27,
+    "rust_fit_sec": 1.5314,
+    "rust_analyze_sec": 0.014,
+    "rust_optimize_sec": 0.0076,
+    "rust_total_sec": 1.553,
+    "rust_max_r_hat": 1.0256,
+    "rust_min_ess": 248.7,
+    "rust_divergences": 10,
+    "rust_optimal_outcome": 15895792.189,
+    "true_roi_m": [
+      0.26737175144191505,
+      0.10069761984202781
+    ],
+    "rust_channels": {
+      "channel_0": {
+        "roi_mean": 0.2946,
+        "roi_q05": 0.2308,
+        "roi_q95": 0.3714,
+        "mroi_mean": 0.1178
+      },
+      "channel_1": {
+        "roi_mean": 0.1407,
+        "roi_q05": 0.0843,
+        "roi_q95": 0.2386,
+        "mroi_mean": 0.0489
+      }
+    },
+    "official_fit_sec": 14.4641,
+    "official_analyze_sec": 0.5595,
+    "official_optimize_sec": 4.8078,
+    "official_total_sec": 19.8315,
+    "speedup_fit": 9.45,
+    "speedup_analyze": 39.96,
+    "speedup_optimize": 632.61,
+    "speedup_total": 12.77,
+    "official_optimal_outcome": 16337753.7214,
+    "official_channels": {
+      "channel_0": {
+        "roi_mean": 0.2899750781246818,
+        "roi_ci_lo": 0.22855493858883386,
+        "roi_ci_hi": 0.35907184678525544
+      },
+      "channel_1": {
+        "roi_mean": 0.1523891956378576,
+        "roi_ci_lo": 0.08776559285906067,
+        "roi_ci_hi": 0.26874828982121834
+      },
+      "All Channels": {
+        "roi_mean": 0.20149669905214254,
+        "roi_ci_lo": 0.1537154284808507,
+        "roi_ci_hi": 0.27297801248393444
+      }
+    }
+  },
+  {
+    "case": "medium",
+    "geos": 10,
+    "times": 104,
+    "n_obs": 1040,
+    "knots": 12,
+    "max_lag": 4,
+    "chains": 4,
+    "warmup": 1000,
+    "draws": 1000,
+    "total_posterior_draws": 4000,
+    "dim": 51,
+    "rust_fit_sec": 7.8169,
+    "rust_analyze_sec": 0.0823,
+    "rust_optimize_sec": 0.0779,
+    "rust_total_sec": 7.9771,
+    "rust_max_r_hat": 1.0074,
+    "rust_min_ess": 735.0,
+    "rust_divergences": 2,
+    "rust_optimal_outcome": 74486492.3009,
+    "true_roi_m": [
+      0.2534413448467665,
+      0.10625581007777292
+    ],
+    "rust_channels": {
+      "channel_0": {
+        "roi_mean": 0.2516,
+        "roi_q05": 0.2256,
+        "roi_q95": 0.28,
+        "mroi_mean": 0.1117
+      },
+      "channel_1": {
+        "roi_mean": 0.0974,
+        "roi_q05": 0.0801,
+        "roi_q95": 0.1172,
+        "mroi_mean": 0.0527
+      }
+    },
+    "official_fit_sec": 62.0729,
+    "official_analyze_sec": 0.5919,
+    "official_optimize_sec": 13.4009,
+    "official_total_sec": 76.0657,
+    "speedup_fit": 7.94,
+    "speedup_analyze": 7.19,
+    "speedup_optimize": 172.03,
+    "speedup_total": 9.54,
+    "official_optimal_outcome": 73839989.5965,
+    "official_channels": {
+      "channel_0": {
+        "roi_mean": 0.24978659716554188,
+        "roi_ci_lo": 0.22468054679530697,
+        "roi_ci_hi": 0.2770971197195772
+      },
+      "channel_1": {
+        "roi_mean": 0.09699724286893331,
+        "roi_ci_lo": 0.08026382181495507,
+        "roi_ci_hi": 0.11625552872121205
+      },
+      "All Channels": {
+        "roi_mean": 0.15936756450390002,
+        "roi_ci_lo": 0.14493166409438368,
+        "roi_ci_hi": 0.17461281244610966
+      }
+    }
+  },
+  {
+    "case": "large",
+    "geos": 25,
+    "times": 104,
+    "n_obs": 2600,
+    "knots": 20,
+    "max_lag": 4,
+    "chains": 4,
+    "warmup": 1000,
+    "draws": 1000,
+    "total_posterior_draws": 4000,
+    "dim": 104,
+    "rust_fit_sec": 12.4445,
+    "rust_analyze_sec": 0.1598,
+    "rust_optimize_sec": 0.1598,
+    "rust_total_sec": 12.7641,
+    "rust_max_r_hat": 1.014,
+    "rust_min_ess": 263.2,
+    "rust_divergences": 2,
+    "rust_optimal_outcome": 197868360.0093,
+    "true_roi_m": [
+      0.2585766355912447,
+      0.10651702326241987
+    ],
+    "rust_channels": {
+      "channel_0": {
+        "roi_mean": 0.2568,
+        "roi_q05": 0.2413,
+        "roi_q95": 0.2724,
+        "mroi_mean": 0.1185
+      },
+      "channel_1": {
+        "roi_mean": 0.1154,
+        "roi_q05": 0.0984,
+        "roi_q95": 0.135,
+        "mroi_mean": 0.0527
+      }
+    },
+    "official_fit_sec": 133.5208,
+    "official_analyze_sec": 0.7038,
+    "official_optimize_sec": 7.3307,
+    "official_total_sec": 141.5553,
+    "speedup_fit": 10.73,
+    "speedup_analyze": 4.4,
+    "speedup_optimize": 45.87,
+    "speedup_total": 11.09,
+    "official_optimal_outcome": 197087752.1896,
+    "official_channels": {
+      "channel_0": {
+        "roi_mean": 0.256127714219535,
+        "roi_ci_lo": 0.240934112544159,
+        "roi_ci_hi": 0.27199186705543504
+      },
+      "channel_1": {
+        "roi_mean": 0.11580249954684403,
+        "roi_ci_lo": 0.09885497153953429,
+        "roi_ci_hi": 0.1357363857825311
+      },
+      "All Channels": {
+        "roi_mean": 0.17159044644371585,
+        "roi_ci_lo": 0.16000184334181847,
+        "roi_ci_hi": 0.18485776848787203
+      }
+    }
+  }
+]

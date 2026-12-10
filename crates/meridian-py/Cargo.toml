@@ -1,0 +1,23 @@
+[package]
+name = "meridian-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rust_meridian"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+meridian-analysis.workspace = true
+meridian-backend.workspace = true
+meridian-data.workspace = true
+meridian-model.workspace = true
+meridian-sampler.workspace = true
+pyo3 = { version = "0.24", features = ["abi3-py310"] }
+serde.workspace = true
+serde_json.workspace = true
