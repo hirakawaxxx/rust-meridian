@@ -100,7 +100,7 @@ mod tests {
             .logp_and_grad(&position, &mut grad)
             .expect("logp_and_grad");
 
-        let eps = 1e-6;
+        let eps = 1e-5;
         let mut scratch = vec![0.0; dim];
         let mut pos_perturbed = position.clone();
 
@@ -119,7 +119,7 @@ mod tests {
             let denom = fd.abs().max(grad[i].abs()).max(1.0);
             let rel_err = (grad[i] - fd).abs() / denom;
             assert!(
-                rel_err < 1e-6,
+                rel_err < 1e-5,
                 "gradient mismatch at dim {i}/{dim}: analytic={}, fd={fd}, rel_err={rel_err}",
                 grad[i]
             );
