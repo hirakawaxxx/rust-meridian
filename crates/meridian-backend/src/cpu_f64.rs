@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use meridian_data::{InputData, ScaledInputData};
 use meridian_model::{
-    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, PriorType,
-    adstock_weights_and_grad_into, transform_media_1d, transform_media_1d_into, transform_rf_1d,
+    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, PriorType, adstock_weights_and_grad_into,
+    transform_media_1d, transform_media_1d_into, transform_rf_1d,
 };
 use serde::{Deserialize, Serialize};
 
@@ -459,7 +459,8 @@ impl CpuF64Backend {
                 0.0
             };
             alpha_m[mi] =
-                eval_prior_unconstrained(position[l.alpha_m.start + mi], prior.alpha_m.at(mi)).value;
+                eval_prior_unconstrained(position[l.alpha_m.start + mi], prior.alpha_m.at(mi))
+                    .value;
             ec_m[mi] =
                 eval_prior_unconstrained(position[l.ec_m.start + mi], prior.ec_m.at(mi)).value;
             slope_m[mi] = match prior.slope_m.at(mi) {
@@ -484,16 +485,20 @@ impl CpuF64Backend {
                     .sum();
             }
             let z_g: Vec<f64> = (0..g)
-                .map(|gi| if g > 1 { position[l.z_gm.start + gi * m + mi] } else { 0.0 })
+                .map(|gi| {
+                    if g > 1 {
+                        position[l.z_gm.start + gi * m + mi]
+                    } else {
+                        0.0
+                    }
+                })
                 .collect();
 
             match self.spec.media_prior_type {
                 PriorType::Roi => {
-                    let roi = eval_prior_unconstrained(
-                        position[l.roi_m.start + mi],
-                        prior.roi_m.at(mi),
-                    )
-                    .value;
+                    let roi =
+                        eval_prior_unconstrained(position[l.roi_m.start + mi], prior.roi_m.at(mi))
+                            .value;
                     roi_m[mi] = roi;
                     let (bm, bg) = solve_roi_betas(
                         roi,
@@ -509,11 +514,9 @@ impl CpuF64Backend {
                     }
                 }
                 PriorType::Coefficient => {
-                    let bm = eval_prior_unconstrained(
-                        position[l.roi_m.start + mi],
-                        prior.beta_m.at(mi),
-                    )
-                    .value;
+                    let bm =
+                        eval_prior_unconstrained(position[l.roi_m.start + mi], prior.beta_m.at(mi))
+                            .value;
                     beta_m[mi] = bm;
                     let mut total_inc = 0.0;
                     for gi in 0..g {
@@ -571,7 +574,13 @@ impl CpuF64Backend {
                     .sum();
             }
             let z_g: Vec<f64> = (0..g)
-                .map(|gi| if g > 1 { position[l.z_grf.start + gi * r + ri] } else { 0.0 })
+                .map(|gi| {
+                    if g > 1 {
+                        position[l.z_grf.start + gi * r + ri]
+                    } else {
+                        0.0
+                    }
+                })
                 .collect();
 
             match self.spec.rf_prior_type {
@@ -1002,8 +1011,7 @@ impl LogPosteriorBackend for CpuF64Backend {
         let slope_om_fixed = prior.slope_om.is_all_deterministic();
 
         for oi in 0..o {
-            let ev =
-                eval_prior_unconstrained(position[l.beta_om.start + oi], prior.beta_om.at(oi));
+            let ev = eval_prior_unconstrained(position[l.beta_om.start + oi], prior.beta_om.at(oi));
             beta_om[oi] = ev.value;
             beta_om_dx[oi] = ev.dx_du;
             logp += ev.logp_plus_logjac;
@@ -1074,8 +1082,9 @@ impl LogPosteriorBackend for CpuF64Backend {
         }
 
         // 通常メディア順伝播（チャネル単位で重みを 1 回計算し、融合ゼロアロケーション変換を使用）
+        type MediaWorkBufs = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
         thread_local! {
-            static WORK: RefCell<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> =
+            static WORK: RefCell<MediaWorkBufs> =
                 const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
         }
         let tm = self
@@ -1218,7 +1227,13 @@ impl LogPosteriorBackend for CpuF64Backend {
                 m_sum_g[gi] = s_g;
             }
             let z_g: Vec<f64> = (0..g)
-                .map(|gi| if g > 1 { position[l.z_grf.start + gi * r + ri] } else { 0.0 })
+                .map(|gi| {
+                    if g > 1 {
+                        position[l.z_grf.start + gi * r + ri]
+                    } else {
+                        0.0
+                    }
+                })
                 .collect();
             let cache = build_paid_channel_cache(
                 h_gt,
@@ -1307,7 +1322,9 @@ impl LogPosteriorBackend for CpuF64Backend {
             };
             let sig = sigma_vals[si];
             if sig <= 0.0 || !sig.is_finite() {
-                return Err(BackendError::NumericalError("sigma が非正または非有限です".into()));
+                return Err(BackendError::NumericalError(
+                    "sigma が非正または非有限です".into(),
+                ));
             }
             let inv_sig = 1.0 / sig;
             let inv_var = inv_sig * inv_sig;
@@ -1315,10 +1332,10 @@ impl LogPosteriorBackend for CpuF64Backend {
 
             for ti in 0..t {
                 let idx = gi * t + ti;
-                if let Some(ref mask) = self.holdout_mask {
-                    if mask[idx] {
-                        continue;
-                    }
+                if let Some(ref mask) = self.holdout_mask
+                    && mask[idx]
+                {
+                    continue;
                 }
                 let resid = self.kpi_scaled[idx] - mu_gt[idx];
                 logp += -log_sig - 0.5 * resid * resid * inv_var;
@@ -1328,7 +1345,9 @@ impl LogPosteriorBackend for CpuF64Backend {
         }
 
         if !logp.is_finite() {
-            return Err(BackendError::NumericalError("対数事後確率が非有限になりました".into()));
+            return Err(BackendError::NumericalError(
+                "対数事後確率が非有限になりました".into(),
+            ));
         }
 
         // 4. 逆伝播
@@ -1394,10 +1413,18 @@ impl LogPosteriorBackend for CpuF64Backend {
                 slope_dx[mi],
                 slope_m_fixed,
                 l.roi_m.start + mi,
-                if g > 1 { Some(l.eta_m.start + mi) } else { None },
+                if g > 1 {
+                    Some(l.eta_m.start + mi)
+                } else {
+                    None
+                },
                 l.alpha_m.start + mi,
                 l.ec_m.start + mi,
-                if slope_m_fixed { None } else { Some(l.slope_m.start + mi) },
+                if slope_m_fixed {
+                    None
+                } else {
+                    Some(l.slope_m.start + mi)
+                },
                 if g > 1 { Some(l.z_gm.start) } else { None },
                 self.spec.media_effects_dist,
                 self.spec.media_prior_type,
@@ -1426,10 +1453,18 @@ impl LogPosteriorBackend for CpuF64Backend {
                 slope_rf_dx[ri],
                 slope_rf_fixed,
                 l.roi_rf.start + ri,
-                if g > 1 { Some(l.eta_rf.start + ri) } else { None },
+                if g > 1 {
+                    Some(l.eta_rf.start + ri)
+                } else {
+                    None
+                },
                 l.alpha_rf.start + ri,
                 l.ec_rf.start + ri,
-                if slope_rf_fixed { None } else { Some(l.slope_rf.start + ri) },
+                if slope_rf_fixed {
+                    None
+                } else {
+                    Some(l.slope_rf.start + ri)
+                },
                 if g > 1 { Some(l.z_grf.start) } else { None },
                 self.spec.media_effects_dist,
                 self.spec.rf_prior_type,
@@ -1497,7 +1532,9 @@ impl LogPosteriorBackend for CpuF64Backend {
         }
 
         if grad.iter().any(|v| !v.is_finite()) {
-            return Err(BackendError::NumericalError("勾配に非有限値が含まれています".into()));
+            return Err(BackendError::NumericalError(
+                "勾配に非有限値が含まれています".into(),
+            ));
         }
 
         Ok(logp)
@@ -1674,8 +1711,7 @@ fn backprop_paid_channel(
                     grad_m_sum_g[gi] = grad_denom - grad_bm * eta * z / ch.denom;
                     if let Some(zb) = z_base {
                         let z_idx = zb + gi * n_ch + ch_idx;
-                        grad_eta +=
-                            grad_beta_g[gi] * z - grad_bm * (z * ch.m_sum_g[gi]) / ch.denom;
+                        grad_eta += grad_beta_g[gi] * z - grad_bm * (z * ch.m_sum_g[gi]) / ch.denom;
                         grad[z_idx] +=
                             grad_beta_g[gi] * eta - grad_bm * (eta * ch.m_sum_g[gi]) / ch.denom;
                     }

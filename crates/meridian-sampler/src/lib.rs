@@ -182,9 +182,11 @@ pub fn sample_posterior<B: LogPosteriorBackend>(
             let adapter = BackendLogpAdapter::new(backend);
             let math = CpuMath::new(adapter);
 
-            let mut settings = DiagNutsSettings::default();
-            settings.num_tune = config.n_warmup as u64;
-            settings.maxdepth = config.max_tree_depth;
+            let mut settings = DiagNutsSettings {
+                num_tune: config.n_warmup as u64,
+                maxdepth: config.max_tree_depth,
+                ..Default::default()
+            };
             settings.adapt_options.step_size_settings.target_accept = config.target_accept_prob;
 
             let mut rng = StdRng::seed_from_u64(config.seed.wrapping_add(chain_id as u64));
@@ -466,7 +468,10 @@ mod tests {
             .flat_map(|c| c.unconstrained_draws.iter().map(|d| d[0]))
             .collect();
         let mean = all_x0.iter().sum::<f64>() / (all_x0.len() as f64);
-        assert!((mean - 3.0).abs() < 0.2, "expected mean near 3.0, got {mean}");
+        assert!(
+            (mean - 3.0).abs() < 0.2,
+            "expected mean near 3.0, got {mean}"
+        );
     }
 
     fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -631,7 +636,15 @@ mod tests {
         let backend = CpuF64Backend::new(&ds.input, spec, None).unwrap();
         let prior_draws = sample_prior(&backend, 200, 99).expect("sample_prior");
         assert_eq!(prior_draws.len(), 200);
-        assert!(prior_draws.iter().all(|p| p.roi_m.iter().all(|&r| r > 0.0 && r.is_finite())));
-        assert!(prior_draws.iter().all(|p| p.alpha_m.iter().all(|&a| a > 0.0 && a < 1.0)));
+        assert!(
+            prior_draws
+                .iter()
+                .all(|p| p.roi_m.iter().all(|&r| r > 0.0 && r.is_finite()))
+        );
+        assert!(
+            prior_draws
+                .iter()
+                .all(|p| p.alpha_m.iter().all(|&a| a > 0.0 && a < 1.0))
+        );
     }
 }

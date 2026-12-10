@@ -248,7 +248,8 @@ impl ControlTransformer {
                     } else {
                         1.0
                     };
-                    let v = (scaled_controls.get(gi, ti, ci) * self.stds[ci] + self.means[ci]) * mul;
+                    let v =
+                        (scaled_controls.get(gi, ti, ci) * self.stds[ci] + self.means[ci]) * mul;
                     out.set(gi, ti, ci, v);
                 }
             }
@@ -393,7 +394,8 @@ impl ScaledInputData {
 
         let (control_transformer, controls_scaled) = match &input.controls {
             Some(ctrl) => {
-                let tr = ControlTransformer::fit(ctrl, &input.population, population_scaled_controls)?;
+                let tr =
+                    ControlTransformer::fit(ctrl, &input.population, population_scaled_controls)?;
                 let scaled = tr.forward(ctrl)?;
                 (Some(tr), Some(scaled))
             }

@@ -44,7 +44,10 @@ impl KnotBasis {
     /// 任意の昇順ノット位置（範囲 `0..=T-1`）から線形補間重み行列を構築する。
     pub fn from_positions(n_times: usize, knot_positions: Vec<f64>) -> Self {
         assert!(n_times >= 1, "n_times は 1 以上必要です");
-        assert!(!knot_positions.is_empty(), "knot_positions は 1 件以上必要です");
+        assert!(
+            !knot_positions.is_empty(),
+            "knot_positions は 1 件以上必要です"
+        );
         for pair in knot_positions.windows(2) {
             assert!(
                 pair[0] < pair[1],

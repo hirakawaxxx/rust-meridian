@@ -222,7 +222,8 @@ pub fn analyze_posterior(
     let bumped_mult = 1.0 + marginal_step;
 
     // 各ドローの (inc_m, roi_m, mroi_m, share_m, baseline_share) を rayon で並列計算
-    let per_draw: Vec<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64)> = all_draws
+    type DrawChannelMetrics = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64);
+    let per_draw: Vec<DrawChannelMetrics> = all_draws
         .par_iter()
         .map_init(
             || (vec![0.0; spec.max_lag + 1], vec![0.0; t], vec![0.0; tm]),

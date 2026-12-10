@@ -8,7 +8,8 @@ impl ModelSpec {
     /// 直接の `ModelSpec` JSON または `mmm-studio` の `resolved_config` JSON
     /// （`{"model_spec_kwargs": {...}, "priors": {...}}`）を解釈して `ModelSpec` を構築する。
     pub fn from_json_str(text: &str) -> Result<Self, String> {
-        let val: Value = serde_json::from_str(text).map_err(|e| format!("spec JSON エラー: {e}"))?;
+        let val: Value =
+            serde_json::from_str(text).map_err(|e| format!("spec JSON エラー: {e}"))?;
         if let Ok(spec) = serde_json::from_value::<ModelSpec>(val.clone()) {
             return Ok(spec);
         }
@@ -37,9 +38,9 @@ impl ModelSpec {
             } else if let Some(arr) = k.as_array() {
                 let mut pos = Vec::with_capacity(arr.len());
                 for elem in arr {
-                    let idx = elem
-                        .as_u64()
-                        .ok_or_else(|| "knots 配列の要素は非負整数である必要があります".to_string())?;
+                    let idx = elem.as_u64().ok_or_else(|| {
+                        "knots 配列の要素は非負整数である必要があります".to_string()
+                    })?;
                     pos.push(idx as usize);
                 }
                 spec.knot_positions = Some(pos);
@@ -135,9 +136,10 @@ fn parse_prior_param(item: &Value) -> Result<PriorParam, String> {
         if let Some(num) = v.as_f64() {
             Ok(num)
         } else if let Some(arr) = v.as_array() {
-            let elem = arr.get(idx).or_else(|| arr.first()).ok_or_else(|| {
-                format!("パラメータ '{key}' の配列が空です")
-            })?;
+            let elem = arr
+                .get(idx)
+                .or_else(|| arr.first())
+                .ok_or_else(|| format!("パラメータ '{key}' の配列が空です"))?;
             elem.as_f64()
                 .ok_or_else(|| format!("パラメータ '{key}[{idx}]' が数値ではありません"))
         } else {

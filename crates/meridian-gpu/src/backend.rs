@@ -7,9 +7,13 @@
 use std::sync::Mutex;
 
 use bytemuck::{Pod, Zeroable};
-use meridian_backend::{BackendError, CpuF64Backend, LogPosteriorBackend, bijector::eval_prior_unconstrained};
+use meridian_backend::{
+    BackendError, CpuF64Backend, LogPosteriorBackend, bijector::eval_prior_unconstrained,
+};
 use meridian_data::{InputData, ScaledInputData};
-use meridian_model::{Distribution, KnotBasis, MediaEffectsDist, ModelSpec, adstock_weights_and_grad_into};
+use meridian_model::{
+    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, adstock_weights_and_grad_into,
+};
 use wgpu::util::DeviceExt;
 
 use crate::GpuError;
@@ -21,6 +25,8 @@ pub struct GpuDeviceInfo {
     pub backend: String,
     pub device_type: String,
 }
+
+type GpuMediaOutputs = (Vec<f32>, Vec<f32>, Vec<f32>);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -401,7 +407,7 @@ impl WgpuF32Backend {
         weights_f32: &[f32],
         dweights_f32: &[f32],
         ec_slope_f32: &[f32],
-    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), BackendError> {
+    ) -> Result<GpuMediaOutputs, BackendError> {
         let st = self
             .gpu
             .lock()

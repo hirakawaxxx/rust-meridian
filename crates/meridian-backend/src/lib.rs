@@ -26,11 +26,7 @@ pub trait LogPosteriorBackend: Send + Sync {
     fn dim(&self) -> usize;
 
     /// 非制約位置 `position` における対数事後確率密度を返し、勾配を `grad` へ書き込む。
-    fn logp_and_grad(
-        &self,
-        position: &[f64],
-        grad: &mut [f64],
-    ) -> Result<f64, BackendError>;
+    fn logp_and_grad(&self, position: &[f64], grad: &mut [f64]) -> Result<f64, BackendError>;
 }
 
 #[cfg(test)]
@@ -44,10 +40,19 @@ mod tests {
     fn bijector_priors_match_finite_diff() {
         let eps = 1e-6;
         let dists = [
-            Distribution::Normal { loc: 0.3, scale: 2.5 },
+            Distribution::Normal {
+                loc: 0.3,
+                scale: 2.5,
+            },
             Distribution::HalfNormal { scale: 1.8 },
-            Distribution::LogNormal { loc: 0.2, scale: 0.9 },
-            Distribution::Uniform { low: 0.0, high: 1.0 },
+            Distribution::LogNormal {
+                loc: 0.2,
+                scale: 0.9,
+            },
+            Distribution::Uniform {
+                low: 0.0,
+                high: 1.0,
+            },
             Distribution::TruncatedNormal {
                 loc: 0.8,
                 scale: 0.8,
