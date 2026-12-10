@@ -17,12 +17,21 @@ import importlib.util
 import json
 import os
 import platform
+import resource
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def get_peak_rss_mb() -> float:
+    """自プロセスの最大常駐メモリ（Peak RSS）を MiB 単位で返す。"""
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if platform.system() == "Darwin":
+        return rss / (1024.0 * 1024.0)
+    return rss / 1024.0
 
 
 def load_rust_meridian():
@@ -188,6 +197,58 @@ def run_official_meridian(
     }
 
 
+def run_in_subprocess(worker_kind: str, payload: dict, tmp_dir: str) -> dict:
+    """独立した子プロセスでベンチマークを実行し、分離された Peak RSS を含む結果 dict を返す。"""
+    payload_path = os.path.join(tmp_dir, f"payload_{worker_kind}.json")
+    result_path = os.path.join(tmp_dir, f"result_{worker_kind}.json")
+    Path(payload_path).write_text(json.dumps(payload))
+
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--worker",
+        worker_kind,
+        "--payload-json",
+        payload_path,
+        "--result-json",
+        result_path,
+    ]
+    subprocess.run(cmd, check=True)
+    return json.loads(Path(result_path).read_text())
+
+
+def run_worker(worker_kind: str, payload_path: str, result_path: str) -> None:
+    payload = json.loads(Path(payload_path).read_text())
+    if worker_kind == "rust":
+        rm = load_rust_meridian()
+        res = run_rust_benchmark(
+            rm,
+            payload["csv_path"],
+            payload["data_config_json"],
+            payload["spec_json"],
+            payload["chains"],
+            payload["warmup"],
+            payload["draws"],
+            payload["seed"],
+        )
+    elif worker_kind == "official":
+        res = run_official_meridian(
+            payload["csv_path"],
+            payload["data_config"],
+            payload["max_lag"],
+            payload["knots"],
+            payload["chains"],
+            payload["warmup"],
+            payload["draws"],
+            payload["seed"],
+        )
+    else:
+        raise ValueError(f"Unknown worker kind: {worker_kind}")
+
+    res["peak_rss_mb"] = get_peak_rss_mb()
+    Path(result_path).write_text(json.dumps(res))
+
+
 def run_one_case(
     rm,
     name: str,
@@ -217,15 +278,18 @@ def run_one_case(
             }
         )
 
-        rust_res = run_rust_benchmark(
-            rm,
-            csv_path,
-            data_config_json,
-            spec_json,
-            chains,
-            warmup,
-            draws,
-            seed,
+        rust_res = run_in_subprocess(
+            "rust",
+            {
+                "csv_path": csv_path,
+                "data_config_json": data_config_json,
+                "spec_json": spec_json,
+                "chains": chains,
+                "warmup": warmup,
+                "draws": draws,
+                "seed": seed,
+            },
+            tmp,
         )
         diag = rust_res["report"]["diagnostics"]
         rust_total = rust_res["fit_sec"] + rust_res["analyze_sec"] + rust_res["optimize_sec"]
@@ -246,6 +310,7 @@ def run_one_case(
             "rust_analyze_sec": round(rust_res["analyze_sec"], 4),
             "rust_optimize_sec": round(rust_res["optimize_sec"], 4),
             "rust_total_sec": round(rust_total, 4),
+            "rust_peak_mb": round(rust_res["peak_rss_mb"], 1),
             "rust_max_r_hat": round(diag["max_r_hat"], 4),
             "rust_min_ess": round(diag["min_ess_bulk"], 1),
             "rust_divergences": diag["total_divergences"],
@@ -265,20 +330,25 @@ def run_one_case(
         print(f"\n=== Case: {name} ({geos} geos x {times}w, {chains}x({warmup}+{draws})) ===")
         print(
             f"  rust    : fit={rust_res['fit_sec']:.2f}s, analyze={rust_res['analyze_sec']:.3f}s, "
-            f"optimize={rust_res['optimize_sec']:.3f}s, total={rust_total:.2f}s "
+            f"optimize={rust_res['optimize_sec']:.3f}s, total={rust_total:.2f}s, "
+            f"peak_mem={row['rust_peak_mb']:.1f}MB "
             f"(R-hat={diag['max_r_hat']:.4f}, div={diag['total_divergences']})"
         )
 
         if with_official:
-            off_res = run_official_meridian(
-                csv_path,
-                data_config,
-                max_lag,
-                knots,
-                chains,
-                warmup,
-                draws,
-                seed,
+            off_res = run_in_subprocess(
+                "official",
+                {
+                    "csv_path": csv_path,
+                    "data_config": data_config,
+                    "max_lag": max_lag,
+                    "knots": knots,
+                    "chains": chains,
+                    "warmup": warmup,
+                    "draws": draws,
+                    "seed": seed,
+                },
+                tmp,
             )
             off_total = off_res["fit_sec"] + off_res["analyze_sec"] + off_res["optimize_sec"]
             row.update(
@@ -287,6 +357,7 @@ def run_one_case(
                     "official_analyze_sec": round(off_res["analyze_sec"], 4),
                     "official_optimize_sec": round(off_res["optimize_sec"], 4),
                     "official_total_sec": round(off_total, 4),
+                    "official_peak_mb": round(off_res["peak_rss_mb"], 1),
                     "speedup_fit": round(off_res["fit_sec"] / max(rust_res["fit_sec"], 1e-6), 2),
                     "speedup_analyze": round(
                         off_res["analyze_sec"] / max(rust_res["analyze_sec"], 1e-6), 2
@@ -295,6 +366,9 @@ def run_one_case(
                         off_res["optimize_sec"] / max(rust_res["optimize_sec"], 1e-6), 2
                     ),
                     "speedup_total": round(off_total / max(rust_total, 1e-6), 2),
+                    "memory_ratio": round(
+                        off_res["peak_rss_mb"] / max(rust_res["peak_rss_mb"], 1e-6), 2
+                    ),
                     "official_optimal_outcome": round(off_res["optimal_total_outcome"], 4),
                     "official_channels": off_res["channels"],
                 }
@@ -303,7 +377,8 @@ def run_one_case(
                 f"  official: fit={off_res['fit_sec']:.2f}s ({row['speedup_fit']:.1f}x), "
                 f"analyze={off_res['analyze_sec']:.2f}s ({row['speedup_analyze']:.1f}x), "
                 f"optimize={off_res['optimize_sec']:.2f}s ({row['speedup_optimize']:.1f}x), "
-                f"total={off_total:.2f}s ({row['speedup_total']:.1f}x)"
+                f"total={off_total:.2f}s ({row['speedup_total']:.1f}x), "
+                f"peak_mem={row['official_peak_mb']:.1f}MB ({row['memory_ratio']:.1f}x)"
             )
             for ch_name, rm_ch in row["rust_channels"].items():
                 off_ch = off_res["channels"].get(ch_name, {})
@@ -334,6 +409,7 @@ def write_csv(rows: list[dict], path: Path) -> None:
         "rust_analyze_sec",
         "rust_optimize_sec",
         "rust_total_sec",
+        "rust_peak_mb",
         "rust_max_r_hat",
         "rust_min_ess",
         "rust_divergences",
@@ -341,10 +417,12 @@ def write_csv(rows: list[dict], path: Path) -> None:
         "official_analyze_sec",
         "official_optimize_sec",
         "official_total_sec",
+        "official_peak_mb",
         "speedup_fit",
         "speedup_analyze",
         "speedup_optimize",
         "speedup_total",
+        "memory_ratio",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as f:
@@ -411,7 +489,7 @@ def write_markdown_summary(rows: list[dict], meta: dict, path: Path) -> None:
     if has_official:
         lines.extend(
             [
-                "| Case | Size (G×T, dim) | Draws | Rust Fit | Official Fit | Fit Speedup | Rust Total | Official Total | Total Speedup | Max R-hat | Div |",
+                "| Case | Size (G×T, dim) | Draws | Rust Total | Official Total | Total Speedup | Rust Peak Mem | Official Peak Mem | Mem Ratio | Max R-hat | Div |",
                 "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
@@ -419,17 +497,17 @@ def write_markdown_summary(rows: list[dict], meta: dict, path: Path) -> None:
             lines.append(
                 f"| `{r['case']}` | {r['geos']}×{r['times']} ({r['dim']}d) | "
                 f"{r['chains']}×({r['warmup']}+{r['draws']}) | "
-                f"{r['rust_fit_sec']:.2f}s | {r.get('official_fit_sec', 0.0):.2f}s | "
-                f"**{r.get('speedup_fit', 0.0):.1f}x** | "
                 f"{r['rust_total_sec']:.2f}s | {r.get('official_total_sec', 0.0):.2f}s | "
                 f"**{r.get('speedup_total', 0.0):.1f}x** | "
+                f"{r.get('rust_peak_mb', 0.0):.1f} MB | {r.get('official_peak_mb', 0.0):.1f} MB | "
+                f"**{r.get('memory_ratio', 0.0):.1f}x** | "
                 f"{r['rust_max_r_hat']:.4f} | {r['rust_divergences']} |"
             )
     else:
         lines.extend(
             [
-                "| Case | Size (G×T, dim) | Draws | Fit | Analyze | Optimize | Total | Max R-hat | Min ESS | Div |",
-                "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                "| Case | Size (G×T, dim) | Draws | Fit | Analyze | Optimize | Total | Peak Mem | Max R-hat | Min ESS | Div |",
+                "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
         for r in rows:
@@ -438,6 +516,7 @@ def write_markdown_summary(rows: list[dict], meta: dict, path: Path) -> None:
                 f"{r['chains']}×({r['warmup']}+{r['draws']}) | "
                 f"{r['rust_fit_sec']:.2f}s | {r['rust_analyze_sec']:.3f}s | "
                 f"{r['rust_optimize_sec']:.3f}s | **{r['rust_total_sec']:.2f}s** | "
+                f"{r.get('rust_peak_mb', 0.0):.1f} MB | "
                 f"{r['rust_max_r_hat']:.4f} | {r['rust_min_ess']:.0f} | {r['rust_divergences']} |"
             )
 
@@ -467,7 +546,15 @@ def main() -> None:
     parser.add_argument("--out-json", type=str, default=None)
     parser.add_argument("--out-csv", type=str, default=None)
     parser.add_argument("--out-md", type=str, default=None)
+    parser.add_argument("--worker", choices=["rust", "official"], default=None)
+    parser.add_argument("--payload-json", type=str, default=None)
+    parser.add_argument("--result-json", type=str, default=None)
     args = parser.parse_args()
+
+    if args.worker:
+        assert args.payload_json and args.result_json
+        run_worker(args.worker, args.payload_json, args.result_json)
+        return
 
     rm = load_rust_meridian()
 
