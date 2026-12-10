@@ -1,0 +1,95 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_official:
+        description: 'Run official google-meridian alongside rust-meridian'
+        type: boolean
+        default: true
+      cases:
+        description: 'Comma-separated cases to run (small, medium, large)'
+        type: string
+        default: 'small,medium,large'
+      seed:
+        description: 'Random seed'
+        type: string
+        default: '42'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  benchmark:
+    name: cpu-benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build meridian-py (release)
+        run: cargo build --release -p meridian-py --features extension-module
+
+      - name: Set up uv (when comparing with official google-meridian)
+        if: ${{ inputs.with_official }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install official google-meridian
+        if: ${{ inputs.with_official }}
+        run: |
+          uv venv .bench-venv --python 3.12
+          uv pip install --python .bench-venv/bin/python google-meridian
+
+      - name: Run CPU benchmark suite
+        env:
+          BENCH_CASES: ${{ inputs.cases }}
+          BENCH_SEED: ${{ inputs.seed }}
+          WITH_OFFICIAL: ${{ inputs.with_official }}
+        run: |
+          mkdir -p benchmark-results
+          if [ "$WITH_OFFICIAL" = "true" ]; then
+            .bench-venv/bin/python scripts/compare_meridian.py \
+              --suite \
+              --cases "$BENCH_CASES" \
+              --seed "$BENCH_SEED" \
+              --with-official \
+              --out-json benchmark-results/official_vs_rust.json \
+              --out-csv benchmark-results/official_vs_rust.csv \
+              --out-md benchmark-results/summary.md
+          else
+            python3 scripts/compare_meridian.py \
+              --suite \
+              --cases "$BENCH_CASES" \
+              --seed "$BENCH_SEED" \
+              --out-json benchmark-results/rust_only.json \
+              --out-csv benchmark-results/rust_only.csv \
+              --out-md benchmark-results/summary.md
+          fi
+
+      - name: Write Job Summary
+        if: always()
+        run: |
+          if [ -f benchmark-results/summary.md ]; then
+            cat benchmark-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-benchmark-results-${{ github.run_number }}
+          path: benchmark-results/
+          retention-days: 90

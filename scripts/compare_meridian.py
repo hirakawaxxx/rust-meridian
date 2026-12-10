@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
+import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -351,6 +354,98 @@ def write_csv(rows: list[dict], path: Path) -> None:
             writer.writerow(r)
 
 
+def collect_env_metadata() -> dict:
+    """実行環境の CPU・OS・Git コミット情報を収集する。"""
+    cpu_model = platform.processor() or "unknown"
+    if platform.system() == "Linux" and Path("/proc/cpuinfo").exists():
+        for line in Path("/proc/cpuinfo").read_text(errors="ignore").splitlines():
+            if line.startswith("model name"):
+                cpu_model = line.split(":", 1)[1].strip()
+                break
+    elif platform.system() == "Darwin":
+        try:
+            out = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
+            ).strip()
+            if out:
+                cpu_model = out
+        except Exception:
+            pass
+
+    git_sha = os.environ.get("GITHUB_SHA", "")
+    if not git_sha:
+        try:
+            git_sha = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"], text=True
+            ).strip()
+        except Exception:
+            git_sha = "unknown"
+    else:
+        git_sha = git_sha[:7]
+
+    return {
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        ),
+        "git_sha": git_sha,
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "cpu_model": cpu_model,
+        "cpu_count": os.cpu_count() or 0,
+        "python": platform.python_version(),
+    }
+
+
+def write_markdown_summary(rows: list[dict], meta: dict, path: Path) -> None:
+    """GitHub Actions Job Summary 向けの Markdown レポートを書き出す。"""
+    has_official = any("official_total_sec" in r for r in rows)
+    lines = [
+        "## rust-meridian CPU Benchmark Summary",
+        "",
+        f"- **Date**: {meta['timestamp_utc']}",
+        f"- **Commit**: `{meta['git_sha']}`",
+        f"- **CPU**: {meta['cpu_model']} ({meta['cpu_count']} logical CPUs)",
+        f"- **OS**: {meta['os']} / Python {meta['python']}",
+        "",
+    ]
+
+    if has_official:
+        lines.extend(
+            [
+                "| Case | Size (G×T, dim) | Draws | Rust Fit | Official Fit | Fit Speedup | Rust Total | Official Total | Total Speedup | Max R-hat | Div |",
+                "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for r in rows:
+            lines.append(
+                f"| `{r['case']}` | {r['geos']}×{r['times']} ({r['dim']}d) | "
+                f"{r['chains']}×({r['warmup']}+{r['draws']}) | "
+                f"{r['rust_fit_sec']:.2f}s | {r.get('official_fit_sec', 0.0):.2f}s | "
+                f"**{r.get('speedup_fit', 0.0):.1f}x** | "
+                f"{r['rust_total_sec']:.2f}s | {r.get('official_total_sec', 0.0):.2f}s | "
+                f"**{r.get('speedup_total', 0.0):.1f}x** | "
+                f"{r['rust_max_r_hat']:.4f} | {r['rust_divergences']} |"
+            )
+    else:
+        lines.extend(
+            [
+                "| Case | Size (G×T, dim) | Draws | Fit | Analyze | Optimize | Total | Max R-hat | Min ESS | Div |",
+                "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for r in rows:
+            lines.append(
+                f"| `{r['case']}` | {r['geos']}×{r['times']} ({r['dim']}d) | "
+                f"{r['chains']}×({r['warmup']}+{r['draws']}) | "
+                f"{r['rust_fit_sec']:.2f}s | {r['rust_analyze_sec']:.3f}s | "
+                f"{r['rust_optimize_sec']:.3f}s | **{r['rust_total_sec']:.2f}s** | "
+                f"{r['rust_max_r_hat']:.4f} | {r['rust_min_ess']:.0f} | {r['rust_divergences']} |"
+            )
+
+    lines.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="rust_meridian 疎通・比較ベンチマーク")
     parser.add_argument("--geos", type=int, default=4)
@@ -363,18 +458,32 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--with-official", action="store_true")
     parser.add_argument("--suite", action="store_true", help="3 ケース（small/medium/large）を連続計測")
+    parser.add_argument(
+        "--cases",
+        type=str,
+        default=None,
+        help="--suite 時に実行するケースをカンマ区切りで絞り込み（例: small,medium）",
+    )
     parser.add_argument("--out-json", type=str, default=None)
     parser.add_argument("--out-csv", type=str, default=None)
+    parser.add_argument("--out-md", type=str, default=None)
     args = parser.parse_args()
 
     rm = load_rust_meridian()
 
     if args.suite:
-        cases = [
+        all_cases = [
             ("small", 4, 52, 4, 6, 4, 500, 500),
             ("medium", 10, 104, 4, 12, 4, 1000, 1000),
             ("large", 25, 104, 4, 20, 4, 1000, 1000),
         ]
+        if args.cases:
+            selected = {c.strip() for c in args.cases.split(",") if c.strip()}
+            cases = [c for c in all_cases if c[0] in selected]
+            if not cases:
+                raise SystemExit(f"無効な --cases 指定です: {args.cases}")
+        else:
+            cases = all_cases
     else:
         cases = [
             (
@@ -389,6 +498,7 @@ def main() -> None:
             )
         ]
 
+    meta = collect_env_metadata()
     rows = []
     for name, geos, times, max_lag, knots, chains, warmup, draws in cases:
         rows.append(
@@ -416,6 +526,10 @@ def main() -> None:
         out_c = Path(args.out_csv)
         write_csv(rows, out_c)
         print(f"Saved CSV : {out_c}")
+    if args.out_md:
+        out_m = Path(args.out_md)
+        write_markdown_summary(rows, meta, out_m)
+        print(f"Saved MD  : {out_m}")
 
 
 if __name__ == "__main__":
