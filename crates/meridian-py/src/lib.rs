@@ -12,7 +12,8 @@ use meridian_analysis::{
 };
 use meridian_backend::{ConstrainedParams, CpuF64Backend, LogPosteriorBackend};
 use meridian_data::{
-    CsvSchema, InputData, MediaColumnSpec, SyntheticConfig, generate_synthetic_dataset,
+    CsvSchema, InputData, MediaColumnSpec, OrganicMediaColumnSpec, RfColumnSpec,
+    SyntheticChannelParams, SyntheticConfig, SyntheticRfChannelParams, generate_synthetic_dataset,
     load_csv_from_path,
 };
 use meridian_model::ModelSpec;
@@ -33,6 +34,12 @@ struct DataConfigJson {
     media_to_channel: HashMap<String, String>,
     #[serde(default)]
     media_spend_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    reach_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    frequency_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    rf_spend_to_channel: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +55,16 @@ struct CoordToColumnsJson {
     media_spend: Vec<String>,
     #[serde(default)]
     controls: Vec<String>,
+    #[serde(default)]
+    reach: Vec<String>,
+    #[serde(default)]
+    frequency: Vec<String>,
+    #[serde(default)]
+    rf_spend: Vec<String>,
+    #[serde(default)]
+    organic_media: Vec<String>,
+    #[serde(default)]
+    non_media_treatments: Vec<String>,
 }
 
 impl DataConfigJson {
@@ -93,6 +110,70 @@ impl DataConfigJson {
             });
         }
 
+        let mut rf_channels = Vec::new();
+        if !self.reach_to_channel.is_empty()
+            && !self.frequency_to_channel.is_empty()
+            && !self.rf_spend_to_channel.is_empty()
+        {
+            let mut ch_to_reach: HashMap<String, String> = HashMap::new();
+            let mut ch_to_freq: HashMap<String, String> = HashMap::new();
+            let mut ch_to_spend: HashMap<String, String> = HashMap::new();
+            for (col, ch) in &self.reach_to_channel {
+                ch_to_reach.insert(ch.clone(), col.clone());
+            }
+            for (col, ch) in &self.frequency_to_channel {
+                ch_to_freq.insert(ch.clone(), col.clone());
+            }
+            for (col, ch) in &self.rf_spend_to_channel {
+                ch_to_spend.insert(ch.clone(), col.clone());
+            }
+            let mut rf_names: Vec<String> = ch_to_reach.keys().cloned().collect();
+            rf_names.sort();
+            for ch in rf_names {
+                let reach_column = ch_to_reach[&ch].clone();
+                let frequency_column = ch_to_freq
+                    .get(&ch)
+                    .cloned()
+                    .ok_or_else(|| format!("R&F チャネル '{ch}' の frequency 列がありません"))?;
+                let spend_column = ch_to_spend
+                    .get(&ch)
+                    .cloned()
+                    .ok_or_else(|| format!("R&F チャネル '{ch}' の rf_spend 列がありません"))?;
+                rf_channels.push(RfColumnSpec {
+                    channel_name: ch,
+                    reach_column,
+                    frequency_column,
+                    spend_column,
+                });
+            }
+        } else if !self.coord_to_columns.reach.is_empty() {
+            if self.coord_to_columns.reach.len() != self.coord_to_columns.frequency.len()
+                || self.coord_to_columns.reach.len() != self.coord_to_columns.rf_spend.len()
+            {
+                return Err(
+                    "data_config の reach / frequency / rf_spend 列数が一致しません".into(),
+                );
+            }
+            for i in 0..self.coord_to_columns.reach.len() {
+                rf_channels.push(RfColumnSpec {
+                    channel_name: self.coord_to_columns.reach[i].clone(),
+                    reach_column: self.coord_to_columns.reach[i].clone(),
+                    frequency_column: self.coord_to_columns.frequency[i].clone(),
+                    spend_column: self.coord_to_columns.rf_spend[i].clone(),
+                });
+            }
+        }
+
+        let organic_media_channels: Vec<OrganicMediaColumnSpec> = self
+            .coord_to_columns
+            .organic_media
+            .iter()
+            .map(|col| OrganicMediaColumnSpec {
+                channel_name: col.clone(),
+                media_column: col.clone(),
+            })
+            .collect();
+
         Ok(CsvSchema {
             geo_column: self.coord_to_columns.geo.clone(),
             time_column: self.coord_to_columns.time.clone(),
@@ -101,6 +182,9 @@ impl DataConfigJson {
             revenue_per_kpi_column: self.coord_to_columns.revenue_per_kpi.clone(),
             media_channels,
             control_columns: self.coord_to_columns.controls.clone(),
+            rf_channels,
+            organic_media_channels,
+            non_media_treatment_columns: self.coord_to_columns.non_media_treatments.clone(),
         })
     }
 }
@@ -342,17 +426,60 @@ fn eval_logp_and_grad(
 
 /// 合成データ CSV と `mmm-studio` 互換 `data_config.json` を生成し、真の ROI 情報を JSON 文字列で返す。
 #[pyfunction]
-#[pyo3(signature = (out_csv, out_data_config, geos = 4, times = 40, seed = 42))]
+#[pyo3(signature = (
+    out_csv,
+    out_data_config,
+    geos = 4,
+    times = 40,
+    seed = 42,
+    n_media = 2,
+    n_controls = 1,
+    n_rf = 0,
+    n_organic = 0,
+    n_non_media = 0
+))]
+#[allow(clippy::too_many_arguments)]
 fn generate_sample_csv(
     out_csv: &str,
     out_data_config: &str,
     geos: usize,
     times: usize,
     seed: u64,
+    n_media: usize,
+    n_controls: usize,
+    n_rf: usize,
+    n_organic: usize,
+    n_non_media: usize,
 ) -> PyResult<String> {
+    let channels: Vec<SyntheticChannelParams> = (0..n_media)
+        .map(|i| SyntheticChannelParams {
+            name: format!("channel_{i}"),
+            alpha: (0.3 + 0.12 * (i as f64)).min(0.85),
+            ec: 0.9 + 0.15 * (i as f64),
+            slope: 1.0,
+            beta: (0.6 - 0.08 * (i as f64)).max(0.2),
+            unit_cost: 1.0 + 0.25 * (i as f64),
+        })
+        .collect();
+    let rf_channels: Vec<SyntheticRfChannelParams> = (0..n_rf)
+        .map(|i| SyntheticRfChannelParams {
+            name: format!("rf_channel_{i}"),
+            alpha: (0.35 + 0.15 * (i as f64)).min(0.8),
+            ec: 2.0 + 0.3 * (i as f64),
+            slope: 1.0,
+            beta: 0.45,
+            unit_cost: 0.8 + 0.2 * (i as f64),
+        })
+        .collect();
+
     let ds = generate_synthetic_dataset(SyntheticConfig {
         n_geos: geos,
         n_times: times,
+        channels,
+        n_controls,
+        rf_channels,
+        n_organic_media: n_organic,
+        n_non_media_treatments: n_non_media,
         seed,
         ..Default::default()
     })
@@ -365,6 +492,15 @@ fn generate_sample_csv(
     }
     for ctrl in &inp.control_variables {
         csv.push_str(&format!(",{ctrl}"));
+    }
+    for rch in &inp.rf_channels {
+        csv.push_str(&format!(",{rch}_reach,{rch}_freq,{rch}_spend"));
+    }
+    for och in &inp.organic_media_channels {
+        csv.push_str(&format!(",{och}"));
+    }
+    for nm in &inp.non_media_treatments {
+        csv.push_str(&format!(",{nm}"));
     }
     csv.push('\n');
 
@@ -389,6 +525,26 @@ fn generate_sample_csv(
                     csv.push_str(&format!(",{:.6}", ctrl.get(gi, ti, ci)));
                 }
             }
+            if let (Some(rc), Some(fr), Some(sp)) = (&inp.reach, &inp.frequency, &inp.rf_spend) {
+                for ri in 0..inp.n_rf_channels() {
+                    csv.push_str(&format!(
+                        ",{:.6},{:.6},{:.6}",
+                        rc.get(gi, ti, ri),
+                        fr.get(gi, ti, ri),
+                        sp.get(gi, ti, ri)
+                    ));
+                }
+            }
+            if let Some(om) = &inp.organic_media {
+                for oi in 0..inp.n_organic_media_channels() {
+                    csv.push_str(&format!(",{:.6}", om.get(gi, ti, oi)));
+                }
+            }
+            if let Some(nm) = &inp.non_media_data {
+                for ni in 0..inp.n_non_media_treatments() {
+                    csv.push_str(&format!(",{:.6}", nm.get(gi, ti, ni)));
+                }
+            }
             csv.push('\n');
         }
     }
@@ -406,6 +562,25 @@ fn generate_sample_csv(
         media_cols.push(m_col);
         spend_cols.push(s_col);
     }
+
+    let mut reach_to_channel = HashMap::new();
+    let mut frequency_to_channel = HashMap::new();
+    let mut rf_spend_to_channel = HashMap::new();
+    let mut reach_cols = Vec::new();
+    let mut freq_cols = Vec::new();
+    let mut rf_spend_cols = Vec::new();
+    for rch in &inp.rf_channels {
+        let rc_col = format!("{rch}_reach");
+        let fr_col = format!("{rch}_freq");
+        let sp_col = format!("{rch}_spend");
+        reach_to_channel.insert(rc_col.clone(), rch.clone());
+        frequency_to_channel.insert(fr_col.clone(), rch.clone());
+        rf_spend_to_channel.insert(sp_col.clone(), rch.clone());
+        reach_cols.push(rc_col);
+        freq_cols.push(fr_col);
+        rf_spend_cols.push(sp_col);
+    }
+
     let cfg = DataConfigJson {
         coord_to_columns: CoordToColumnsJson {
             geo: Some("geo".into()),
@@ -416,9 +591,17 @@ fn generate_sample_csv(
             media: media_cols,
             media_spend: spend_cols,
             controls: inp.control_variables.clone(),
+            reach: reach_cols,
+            frequency: freq_cols,
+            rf_spend: rf_spend_cols,
+            organic_media: inp.organic_media_channels.clone(),
+            non_media_treatments: inp.non_media_treatments.clone(),
         },
         media_to_channel,
         media_spend_to_channel,
+        reach_to_channel,
+        frequency_to_channel,
+        rf_spend_to_channel,
     };
     let cfg_json = serde_json::to_string_pretty(&cfg).map_err(to_py_err)?;
     fs::write(out_data_config, cfg_json).map_err(to_py_err)?;

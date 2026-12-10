@@ -15,8 +15,17 @@ pub struct SyntheticConfig {
     pub n_times: usize,
     /// チャネルごとの真のパラメータ（長さ `M`）。
     pub channels: Vec<SyntheticChannelParams>,
-    /// 統制変数数 `C`。
+    /// 統制変数数 `C`（GQV 等を含む）。
     pub n_controls: usize,
+    /// Reach & Frequency チャネル設定（任意）。
+    #[serde(default)]
+    pub rf_channels: Vec<SyntheticRfChannelParams>,
+    /// オーガニックメディアチャネル数（任意）。
+    #[serde(default)]
+    pub n_organic_media: usize,
+    /// 非メディア施策（プロモ・フラグ等）数（任意）。
+    #[serde(default)]
+    pub n_non_media_treatments: usize,
     /// アドストック最大遅延 `max_lag`。
     pub max_lag: usize,
     /// 観測ノイズ標準偏差（1 人あたりスケール）。
@@ -38,6 +47,18 @@ pub struct SyntheticChannelParams {
     /// 地域共通のメディア効果係数 `beta_m` > 0。
     pub beta: f64,
     /// 1 単位メディアあたりの単価（広告費 = 投下量 × 単価）。
+    pub unit_cost: f64,
+}
+
+/// 1 つの Reach & Frequency チャネルあたりの真のパラメータ。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyntheticRfChannelParams {
+    pub name: String,
+    pub alpha: f64,
+    pub ec: f64,
+    pub slope: f64,
+    pub beta: f64,
+    /// 1 インプレッション（reach * frequency）あたりの単価。
     pub unit_cost: f64,
 }
 
@@ -76,6 +97,9 @@ impl Default for SyntheticConfig {
                 },
             ],
             n_controls: 1,
+            rf_channels: Vec::new(),
+            n_organic_media: 0,
+            n_non_media_treatments: 0,
             max_lag: 4,
             noise_sigma: 0.05,
             seed: 42,
@@ -89,6 +113,9 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
     let t = config.n_times;
     let m = config.channels.len();
     let c = config.n_controls;
+    let rf_n = config.rf_channels.len();
+    let om_n = config.n_organic_media;
+    let nm_n = config.n_non_media_treatments;
 
     if g == 0 || t == 0 {
         return Err(DataError::InvalidDimensions(
@@ -102,6 +129,13 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
     let times: Vec<String> = (0..t).map(|i| format!("t_{i:04}")).collect();
     let media_channels: Vec<String> = config.channels.iter().map(|ch| ch.name.clone()).collect();
     let control_variables: Vec<String> = (0..c).map(|i| format!("control_{i}")).collect();
+    let rf_channels: Vec<String> = config
+        .rf_channels
+        .iter()
+        .map(|ch| ch.name.clone())
+        .collect();
+    let organic_media_channels: Vec<String> = (0..om_n).map(|i| format!("organic_{i}")).collect();
+    let non_media_treatments: Vec<String> = (0..nm_n).map(|i| format!("promo_{i}")).collect();
 
     // 地域人口（対数一様分布相当で大小バリエーションを付与。単一地域は 1.0）
     let population: Vec<f64> = if g == 1 {
@@ -165,6 +199,92 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
         }
     }
 
+    // Reach & Frequency データ（任意）
+    let mut reach = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut frequency = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut rf_spend = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut per_capita_reach = Array3D::zeros(g, t, rf_n);
+    if let (Some(rc_arr), Some(fr_arr), Some(sp_arr)) =
+        (reach.as_mut(), frequency.as_mut(), rf_spend.as_mut())
+    {
+        for gi in 0..g {
+            let pop = population[gi];
+            for ti in 0..t {
+                for ri in 0..rf_n {
+                    let rc_pc = if rng.random_range(0.0..1.0) < 0.1 {
+                        0.0
+                    } else {
+                        rng.random_range(0.1..0.8)
+                    };
+                    let freq = if rc_pc > 0.0 {
+                        rng.random_range(1.2..5.0)
+                    } else {
+                        0.0
+                    };
+                    per_capita_reach.set(gi, ti, ri, rc_pc);
+                    let rc_tot = rc_pc * pop;
+                    rc_arr.set(gi, ti, ri, rc_tot);
+                    fr_arr.set(gi, ti, ri, freq);
+                    sp_arr.set(gi, ti, ri, rc_tot * freq * config.rf_channels[ri].unit_cost);
+                }
+            }
+        }
+    }
+
+    // オーガニックメディア（任意）
+    let mut organic_media = if om_n > 0 {
+        Some(Array3D::zeros(g, t, om_n))
+    } else {
+        None
+    };
+    let mut per_capita_organic = Array3D::zeros(g, t, om_n);
+    if let Some(om_arr) = organic_media.as_mut() {
+        for gi in 0..g {
+            let pop = population[gi];
+            for ti in 0..t {
+                for oi in 0..om_n {
+                    let raw_pc = rng.random_range(0.1..1.8);
+                    per_capita_organic.set(gi, ti, oi, raw_pc);
+                    om_arr.set(gi, ti, oi, raw_pc * pop);
+                }
+            }
+        }
+    }
+
+    // 非メディア施策・プロモフラグ（任意：0/1 フラグや割引率）
+    let true_gamma_nm: Vec<f64> = (0..nm_n).map(|_| rng.random_range(0.1..0.35)).collect();
+    let mut non_media_data = if nm_n > 0 {
+        Some(Array3D::zeros(g, t, nm_n))
+    } else {
+        None
+    };
+    if let Some(nm_arr) = non_media_data.as_mut() {
+        for gi in 0..g {
+            for ti in 0..t {
+                for ni in 0..nm_n {
+                    let v = if rng.random_range(0.0..1.0) < 0.25 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    nm_arr.set(gi, ti, ni, v);
+                }
+            }
+        }
+    }
+
     // 幾何アドストック + ヒル変換を適用し、KPI と真の ROI を算出
     let mut kpi = Array2D::zeros(g, t);
     let mut total_incremental = vec![0.0; m];
@@ -207,6 +327,62 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
                 total_spend[mi] += media_spend.get(gi, ti, mi);
             }
 
+            // R&F 効果: Hill(frequency) * reach にアドストックを適用
+            if let Some(ref fr_arr) = frequency {
+                for (ri, rch) in config.rf_channels.iter().enumerate() {
+                    let mut weighted_sum = 0.0;
+                    let mut weight_norm = 0.0;
+                    for lag in 0..=config.max_lag {
+                        let w = rch.alpha.powi(lag as i32);
+                        weight_norm += w;
+                        if ti >= lag {
+                            let rc = per_capita_reach.get(gi, ti - lag, ri);
+                            let fr = fr_arr.get(gi, ti - lag, ri);
+                            let h = if fr <= 0.0 {
+                                0.0
+                            } else {
+                                1.0 / (1.0 + (fr / rch.ec).powf(-rch.slope))
+                            };
+                            weighted_sum += w * rc * h;
+                        }
+                    }
+                    let rf_eff = if weight_norm > 0.0 {
+                        rch.beta * (weighted_sum / weight_norm)
+                    } else {
+                        0.0
+                    };
+                    mean_pc += rf_eff;
+                }
+            }
+
+            // オーガニックメディア効果
+            for oi in 0..om_n {
+                let mut weighted_sum = 0.0;
+                let mut weight_norm = 0.0;
+                for lag in 0..=config.max_lag {
+                    let w = 0.4_f64.powi(lag as i32);
+                    weight_norm += w;
+                    if ti >= lag {
+                        weighted_sum += w * per_capita_organic.get(gi, ti - lag, oi);
+                    }
+                }
+                let ad = if weight_norm > 0.0 {
+                    weighted_sum / weight_norm
+                } else {
+                    0.0
+                };
+                if ad > 0.0 {
+                    mean_pc += 0.25 * (1.0 / (1.0 + (ad / 1.0).powf(-1.0)));
+                }
+            }
+
+            // 非メディア施策（プロモフラグ等）効果
+            if let Some(ref nm_arr) = non_media_data {
+                for ni in 0..nm_n {
+                    mean_pc += true_gamma_nm[ni] * nm_arr.get(gi, ti, ni);
+                }
+            }
+
             let y_pc = mean_pc + sample_std_normal(&mut rng) * config.noise_sigma;
             kpi.set(gi, ti, y_pc * pop);
         }
@@ -230,14 +406,14 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
         media,
         media_spend,
         controls,
-        rf_channels: Vec::new(),
-        reach: None,
-        frequency: None,
-        rf_spend: None,
-        organic_media_channels: Vec::new(),
-        organic_media: None,
-        non_media_treatments: Vec::new(),
-        non_media_data: None,
+        rf_channels,
+        reach,
+        frequency,
+        rf_spend,
+        organic_media_channels,
+        organic_media,
+        non_media_treatments,
+        non_media_data,
     };
     input.validate()?;
 

@@ -19,11 +19,18 @@ import os
 import platform
 import resource
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
+
+OFFICIAL_GEO_ALL_CHANNELS_URL = (
+    "https://raw.githubusercontent.com/google/meridian/refs/heads/main/"
+    "meridian/data/simulated_data/csv/geo_all_channels.csv"
+)
 
 
 def get_peak_rss_mb() -> float:
@@ -135,23 +142,36 @@ def run_official_meridian(
 
     df = pd.read_csv(csv_path)
     # 公式 Meridian の DataFrameDataLoader は YYYY-MM-DD 形式の日付を要求するため、
-    # t_0000 形式の連番を週次日付へ変換する（順序・値は完全に同一）
-    unique_times = sorted(df["time"].unique())
-    base_date = datetime.date(2024, 1, 1)
-    time_map = {
-        t_str: (base_date + datetime.timedelta(days=7 * i)).isoformat()
-        for i, t_str in enumerate(unique_times)
-    }
-    df["time"] = df["time"].map(time_map)
+    # t_0000 形式の連番を週次日付へ変換する（すでに YYYY-MM-DD ならそのまま利用）
+    unique_times = sorted(df["time"].astype(str).unique())
+    if unique_times and unique_times[0].startswith("t_"):
+        base_date = datetime.date(2024, 1, 1)
+        time_map = {
+            t_str: (base_date + datetime.timedelta(days=7 * i)).isoformat()
+            for i, t_str in enumerate(unique_times)
+        }
+        df["time"] = df["time"].map(time_map)
 
-    cols = {k: v for k, v in data_config["coord_to_columns"].items() if v is not None}
-    loader = load.DataFrameDataLoader(
-        df=df,
-        coord_to_columns=load.CoordToColumns(**cols),
-        kpi_type="revenue",
-        media_to_channel=data_config["media_to_channel"],
-        media_spend_to_channel=data_config["media_spend_to_channel"],
-    )
+    raw_cols = data_config["coord_to_columns"]
+    cols = {
+        k: v
+        for k, v in raw_cols.items()
+        if v is not None and (not isinstance(v, list) or len(v) > 0)
+    }
+    kpi_type = "non_revenue" if cols.get("revenue_per_kpi") else "revenue"
+    loader_kwargs = {
+        "df": df,
+        "coord_to_columns": load.CoordToColumns(**cols),
+        "kpi_type": kpi_type,
+        "media_to_channel": data_config["media_to_channel"],
+        "media_spend_to_channel": data_config["media_spend_to_channel"],
+    }
+    if data_config.get("reach_to_channel"):
+        loader_kwargs["reach_to_channel"] = data_config["reach_to_channel"]
+        loader_kwargs["frequency_to_channel"] = data_config["frequency_to_channel"]
+        loader_kwargs["rf_spend_to_channel"] = data_config["rf_spend_to_channel"]
+
+    loader = load.DataFrameDataLoader(**loader_kwargs)
     input_data = loader.load()
     model_spec = spec.ModelSpec(max_lag=max_lag, knots=n_knots)
 
@@ -249,25 +269,73 @@ def run_worker(worker_kind: str, payload_path: str, result_path: str) -> None:
     Path(result_path).write_text(json.dumps(res))
 
 
+def prepare_official_geo_all_channels(tmp_dir: str) -> tuple[str, dict, dict]:
+    """Google Meridian 公式サンプル geo_all_channels.csv を取得し、data_config を返す。"""
+    csv_path = os.path.join(tmp_dir, "geo_all_channels.csv")
+    urllib.request.urlretrieve(OFFICIAL_GEO_ALL_CHANNELS_URL, csv_path)
+    data_config = {
+        "coord_to_columns": {
+            "geo": "geo",
+            "time": "time",
+            "kpi": "conversions",
+            "population": "population",
+            "revenue_per_kpi": "revenue_per_conversion",
+            "media": [f"Channel{i}_impression" for i in range(5)],
+            "media_spend": [f"Channel{i}_spend" for i in range(5)],
+            "controls": ["competitor_sales_control", "sentiment_score_control"],
+            "organic_media": ["Organic_channel0_impression"],
+            "non_media_treatments": ["Promo"],
+        },
+        "media_to_channel": {f"Channel{i}_impression": f"Channel{i}" for i in range(5)},
+        "media_spend_to_channel": {f"Channel{i}_spend": f"Channel{i}" for i in range(5)},
+    }
+    meta = {"geos": 40, "times": 156, "true_roi_m": []}
+    return csv_path, data_config, meta
+
+
 def run_one_case(
     rm,
-    name: str,
-    geos: int,
-    times: int,
-    max_lag: int,
-    knots: int,
-    chains: int,
-    warmup: int,
-    draws: int,
+    case_cfg: dict,
     seed: int,
     with_official: bool,
 ) -> dict:
+    name = case_cfg["name"]
+    max_lag = case_cfg["max_lag"]
+    knots = case_cfg["knots"]
+    chains = case_cfg["chains"]
+    warmup = case_cfg["warmup"]
+    draws = case_cfg["draws"]
+
     with tempfile.TemporaryDirectory(prefix=f"meridian_cmp_{name}_") as tmp:
-        csv_path = os.path.join(tmp, "sample.csv")
-        cfg_path = os.path.join(tmp, "data_config.json")
-        truth = json.loads(rm.generate_sample_csv(csv_path, cfg_path, geos, times, seed))
-        data_config_json = Path(cfg_path).read_text()
-        data_config = json.loads(data_config_json)
+        if case_cfg.get("official_dataset"):
+            csv_path, data_config, ds_meta = prepare_official_geo_all_channels(tmp)
+            data_config_json = json.dumps(data_config)
+            geos = ds_meta["geos"]
+            times = ds_meta["times"]
+            true_roi_m = ds_meta["true_roi_m"]
+        else:
+            geos = case_cfg["geos"]
+            times = case_cfg["times"]
+            csv_path = os.path.join(tmp, "sample.csv")
+            cfg_path = os.path.join(tmp, "data_config.json")
+            truth = json.loads(
+                rm.generate_sample_csv(
+                    csv_path,
+                    cfg_path,
+                    geos,
+                    times,
+                    seed,
+                    case_cfg.get("n_media", 2),
+                    case_cfg.get("n_controls", 1),
+                    case_cfg.get("n_rf", 0),
+                    case_cfg.get("n_organic", 0),
+                    case_cfg.get("n_non_media", 0),
+                )
+            )
+            data_config_json = Path(cfg_path).read_text()
+            data_config = json.loads(data_config_json)
+            true_roi_m = truth["true_roi_m"]
+
         spec_json = json.dumps(
             {
                 "model_spec_kwargs": {
@@ -315,7 +383,7 @@ def run_one_case(
             "rust_min_ess": round(diag["min_ess_bulk"], 1),
             "rust_divergences": diag["total_divergences"],
             "rust_optimal_outcome": round(rust_res["optimization"]["optimal_total_outcome"], 4),
-            "true_roi_m": truth["true_roi_m"],
+            "true_roi_m": true_roi_m,
             "rust_channels": {
                 ch["channel_name"]: {
                     "roi_mean": round(ch["roi"]["mean"], 4),
@@ -327,7 +395,7 @@ def run_one_case(
             },
         }
 
-        print(f"\n=== Case: {name} ({geos} geos x {times}w, {chains}x({warmup}+{draws})) ===")
+        print(f"\n=== Case: {name} ({geos} geos x {times}w, {chains}x({warmup}+{draws}), dim={rust_res['dim']}) ===")
         print(
             f"  rust    : fit={rust_res['fit_sec']:.2f}s, analyze={rust_res['analyze_sec']:.3f}s, "
             f"optimize={rust_res['optimize_sec']:.3f}s, total={rust_total:.2f}s, "
@@ -389,6 +457,45 @@ def run_one_case(
                 )
 
         return row
+
+
+def aggregate_repeats(trial_rows: list[dict]) -> dict:
+    """複数回実行の結果から中央値（および min/max）を集計して 1 行にまとめる。"""
+    if len(trial_rows) == 1:
+        row = dict(trial_rows[0])
+        row["repeats"] = 1
+        return row
+
+    base = dict(trial_rows[0])
+    base["repeats"] = len(trial_rows)
+    numeric_keys = [
+        "rust_fit_sec",
+        "rust_analyze_sec",
+        "rust_optimize_sec",
+        "rust_total_sec",
+        "rust_peak_mb",
+        "rust_max_r_hat",
+        "rust_min_ess",
+        "official_fit_sec",
+        "official_analyze_sec",
+        "official_optimize_sec",
+        "official_total_sec",
+        "official_peak_mb",
+        "speedup_fit",
+        "speedup_analyze",
+        "speedup_optimize",
+        "speedup_total",
+        "memory_ratio",
+    ]
+    for k in numeric_keys:
+        vals = [r[k] for r in trial_rows if k in r]
+        if vals:
+            base[k] = round(statistics.median(vals), 4)
+            if k in ("rust_total_sec", "official_total_sec"):
+                base[f"{k}_min"] = round(min(vals), 4)
+                base[f"{k}_max"] = round(max(vals), 4)
+    base["rust_divergences"] = int(statistics.median([r["rust_divergences"] for r in trial_rows]))
+    return base
 
 
 def write_csv(rows: list[dict], path: Path) -> None:
@@ -535,13 +642,23 @@ def main() -> None:
     parser.add_argument("--max-lag", type=int, default=4)
     parser.add_argument("--knots", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--repeats", type=int, default=1, help="各ケースの繰り返し実行回数（中央値集計）")
+    parser.add_argument(
+        "--vary-seed",
+        action="store_true",
+        help="--repeats > 1 のとき各回で seed + i を使用",
+    )
     parser.add_argument("--with-official", action="store_true")
-    parser.add_argument("--suite", action="store_true", help="3 ケース（small/medium/large）を連続計測")
+    parser.add_argument(
+        "--suite",
+        action="store_true",
+        help="スイートケース（small/medium/large/full_3y/full_4y/official_geo_all）を実行",
+    )
     parser.add_argument(
         "--cases",
         type=str,
         default=None,
-        help="--suite 時に実行するケースをカンマ区切りで絞り込み（例: small,medium）",
+        help="--suite 時に実行するケースをカンマ区切りで指定（例: small,full_3y,official_geo_all）",
     )
     parser.add_argument("--out-json", type=str, default=None)
     parser.add_argument("--out-csv", type=str, default=None)
@@ -560,49 +677,114 @@ def main() -> None:
 
     if args.suite:
         all_cases = [
-            ("small", 4, 52, 4, 6, 4, 500, 500),
-            ("medium", 10, 104, 4, 12, 4, 1000, 1000),
-            ("large", 25, 104, 4, 20, 4, 1000, 1000),
+            {
+                "name": "small",
+                "geos": 4,
+                "times": 52,
+                "max_lag": 4,
+                "knots": 6,
+                "chains": 4,
+                "warmup": 500,
+                "draws": 500,
+                "n_media": 2,
+                "n_controls": 1,
+            },
+            {
+                "name": "medium",
+                "geos": 10,
+                "times": 104,
+                "max_lag": 4,
+                "knots": 12,
+                "chains": 4,
+                "warmup": 1000,
+                "draws": 1000,
+                "n_media": 2,
+                "n_controls": 1,
+            },
+            {
+                "name": "large",
+                "geos": 25,
+                "times": 104,
+                "max_lag": 4,
+                "knots": 20,
+                "chains": 4,
+                "warmup": 1000,
+                "draws": 1000,
+                "n_media": 2,
+                "n_controls": 1,
+            },
+            {
+                "name": "full_3y",
+                "geos": 25,
+                "times": 156,
+                "max_lag": 8,
+                "knots": 30,
+                "chains": 4,
+                "warmup": 500,
+                "draws": 500,
+                "n_media": 5,
+                "n_controls": 2,
+                "n_rf": 2,
+                "n_organic": 1,
+                "n_non_media": 2,
+            },
+            {
+                "name": "full_4y",
+                "geos": 25,
+                "times": 208,
+                "max_lag": 8,
+                "knots": 40,
+                "chains": 4,
+                "warmup": 500,
+                "draws": 500,
+                "n_media": 5,
+                "n_controls": 2,
+                "n_rf": 2,
+                "n_organic": 1,
+                "n_non_media": 2,
+            },
+            {
+                "name": "official_geo_all",
+                "official_dataset": True,
+                "max_lag": 8,
+                "knots": 30,
+                "chains": 4,
+                "warmup": 500,
+                "draws": 500,
+            },
         ]
         if args.cases:
-            selected = {c.strip() for c in args.cases.split(",") if c.strip()}
-            cases = [c for c in all_cases if c[0] in selected]
+            selected = [c.strip() for c in args.cases.split(",") if c.strip()]
+            case_map = {c["name"]: c for c in all_cases}
+            cases = [case_map[s] for s in selected if s in case_map]
             if not cases:
                 raise SystemExit(f"無効な --cases 指定です: {args.cases}")
         else:
-            cases = all_cases
+            cases = all_cases[:3]
     else:
         cases = [
-            (
-                "single",
-                args.geos,
-                args.times,
-                args.max_lag,
-                args.knots,
-                args.chains,
-                args.warmup,
-                args.draws,
-            )
+            {
+                "name": "single",
+                "geos": args.geos,
+                "times": args.times,
+                "max_lag": args.max_lag,
+                "knots": args.knots,
+                "chains": args.chains,
+                "warmup": args.warmup,
+                "draws": args.draws,
+                "n_media": 2,
+                "n_controls": 1,
+            }
         ]
 
     meta = collect_env_metadata()
     rows = []
-    for name, geos, times, max_lag, knots, chains, warmup, draws in cases:
-        rows.append(
-            run_one_case(
-                rm,
-                name,
-                geos,
-                times,
-                max_lag,
-                knots,
-                chains,
-                warmup,
-                draws,
-                args.seed,
-                args.with_official,
-            )
-        )
+    for case_cfg in cases:
+        trials = []
+        for rep in range(max(1, args.repeats)):
+            rep_seed = args.seed + rep if args.vary_seed else args.seed
+            trials.append(run_one_case(rm, case_cfg, rep_seed, args.with_official))
+        rows.append(aggregate_repeats(trials))
 
     if args.out_json:
         out_p = Path(args.out_json)

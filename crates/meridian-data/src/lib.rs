@@ -7,11 +7,13 @@ pub mod tensor;
 pub mod transformers;
 
 pub use csv_loader::{
-    CsvSchema, MediaColumnSpec, load_csv_from_path, load_csv_from_reader, load_csv_from_str,
+    CsvSchema, MediaColumnSpec, OrganicMediaColumnSpec, RfColumnSpec, load_csv_from_path,
+    load_csv_from_reader, load_csv_from_str,
 };
 pub use input_data::InputData;
 pub use synthetic::{
-    SyntheticChannelParams, SyntheticConfig, SyntheticDataset, generate_synthetic_dataset,
+    SyntheticChannelParams, SyntheticConfig, SyntheticDataset, SyntheticRfChannelParams,
+    generate_synthetic_dataset,
 };
 pub use tensor::{Array2D, Array3D};
 pub use transformers::{ControlTransformer, KpiTransformer, MediaTransformer, ScaledInputData};
@@ -71,6 +73,9 @@ west,2026-01-12,2150.0,20000.0,950.0,380.0,710.0,355.0,1.0
                 },
             ],
             control_columns: vec!["holiday".into()],
+            rf_channels: vec![],
+            organic_media_channels: vec![],
+            non_media_treatment_columns: vec![],
         }
     }
 
@@ -108,6 +113,9 @@ time,kpi,tv_imp,tv_spend
                 spend_column: "tv_spend".into(),
             }],
             control_columns: vec![],
+            rf_channels: vec![],
+            organic_media_channels: vec![],
+            non_media_treatment_columns: vec![],
         };
         let data = load_csv_from_str(csv, &schema).expect("national csv");
         assert!(data.is_national());
@@ -135,6 +143,9 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
                 spend_column: "tv_spend".into(),
             }],
             control_columns: vec![],
+            rf_channels: vec![],
+            organic_media_channels: vec![],
+            non_media_treatment_columns: vec![],
         };
         let err = load_csv_from_str(csv, &schema).unwrap_err();
         assert!(matches!(err, DataError::ValidationError(_)));
@@ -296,5 +307,48 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
             KpiTransformer::fit(&const_kpi, &pop),
             Err(DataError::ValidationError(_))
         ));
+    }
+
+    #[test]
+    fn load_full_feature_csv_with_rf_organic_and_non_media() {
+        let csv = "\
+geo,time,kpi,population,tv_imp,tv_spend,gqv,rf_reach,rf_freq,rf_spend,org0,promo0
+east,2026-01-05,1000.0,10000.0,500.0,200.0,1.2,400.0,2.5,100.0,300.0,0.0
+east,2026-01-12,1100.0,10000.0,600.0,240.0,1.5,450.0,2.8,120.0,320.0,1.0
+west,2026-01-05,2000.0,20000.0,900.0,360.0,0.9,700.0,2.1,180.0,500.0,0.0
+west,2026-01-12,2150.0,20000.0,950.0,380.0,1.1,750.0,2.4,200.0,510.0,1.0
+";
+        let schema = CsvSchema {
+            geo_column: Some("geo".into()),
+            time_column: "time".into(),
+            kpi_column: "kpi".into(),
+            population_column: Some("population".into()),
+            revenue_per_kpi_column: None,
+            media_channels: vec![MediaColumnSpec {
+                channel_name: "tv".into(),
+                media_column: "tv_imp".into(),
+                spend_column: "tv_spend".into(),
+            }],
+            control_columns: vec!["gqv".into()],
+            rf_channels: vec![RfColumnSpec {
+                channel_name: "yt".into(),
+                reach_column: "rf_reach".into(),
+                frequency_column: "rf_freq".into(),
+                spend_column: "rf_spend".into(),
+            }],
+            organic_media_channels: vec![OrganicMediaColumnSpec {
+                channel_name: "org0".into(),
+                media_column: "org0".into(),
+            }],
+            non_media_treatment_columns: vec!["promo0".into()],
+        };
+        let data = load_csv_from_str(csv, &schema).expect("full feature csv");
+        assert_eq!(data.n_rf_channels(), 1);
+        assert_eq!(data.n_organic_media_channels(), 1);
+        assert_eq!(data.n_non_media_treatments(), 1);
+        assert_eq!(data.reach.as_ref().unwrap().get(1, 1, 0), 750.0);
+        assert_eq!(data.frequency.as_ref().unwrap().get(0, 1, 0), 2.8);
+        assert_eq!(data.organic_media.as_ref().unwrap().get(1, 0, 0), 500.0);
+        assert_eq!(data.non_media_data.as_ref().unwrap().get(0, 1, 0), 1.0);
     }
 }

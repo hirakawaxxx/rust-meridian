@@ -507,6 +507,7 @@ mod tests {
             max_lag: 4,
             noise_sigma: 0.04,
             seed: 123,
+            ..Default::default()
         };
         let ds = generate_synthetic_dataset(cfg).expect("synthetic");
 

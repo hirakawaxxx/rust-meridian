@@ -22,8 +22,14 @@ pub struct CsvSchema {
     pub revenue_per_kpi_column: Option<String>,
     /// チャネルごとの `(チャネル名, 投下量列名, 広告費列名)` の組。
     pub media_channels: Vec<MediaColumnSpec>,
-    /// 統制変数の列名リスト。
+    /// 統制変数の列名リスト（GQV 等を含む）。
     pub control_columns: Vec<String>,
+    /// Reach & Frequency チャネル列指定（任意）。
+    pub rf_channels: Vec<RfColumnSpec>,
+    /// オーガニックメディア列指定（任意）。
+    pub organic_media_channels: Vec<OrganicMediaColumnSpec>,
+    /// 非メディア施策（プロモ・フラグ等）の列名リスト（任意）。
+    pub non_media_treatment_columns: Vec<String>,
 }
 
 /// 1 つの有料メディアチャネルに対応する CSV 列指定。
@@ -32,6 +38,22 @@ pub struct MediaColumnSpec {
     pub channel_name: String,
     pub media_column: String,
     pub spend_column: String,
+}
+
+/// 1 つの Reach & Frequency チャネルに対応する CSV 列指定。
+#[derive(Debug, Clone)]
+pub struct RfColumnSpec {
+    pub channel_name: String,
+    pub reach_column: String,
+    pub frequency_column: String,
+    pub spend_column: String,
+}
+
+/// 1 つのオーガニックメディアチャネルに対応する CSV 列指定。
+#[derive(Debug, Clone)]
+pub struct OrganicMediaColumnSpec {
+    pub channel_name: String,
+    pub media_column: String,
 }
 
 /// ファイルパスからロング形式 CSV を読み込み、`InputData` を構築・検証する。
@@ -101,6 +123,25 @@ pub fn load_csv_from_reader<R: BufRead>(
         control_indices.push(find_col(name)?);
     }
 
+    let mut rf_indices = Vec::with_capacity(schema.rf_channels.len());
+    for spec in &schema.rf_channels {
+        rf_indices.push((
+            find_col(&spec.reach_column)?,
+            find_col(&spec.frequency_column)?,
+            find_col(&spec.spend_column)?,
+        ));
+    }
+
+    let mut organic_indices = Vec::with_capacity(schema.organic_media_channels.len());
+    for spec in &schema.organic_media_channels {
+        organic_indices.push(find_col(&spec.media_column)?);
+    }
+
+    let mut non_media_indices = Vec::with_capacity(schema.non_media_treatment_columns.len());
+    for name in &schema.non_media_treatment_columns {
+        non_media_indices.push(find_col(name)?);
+    }
+
     // パース済み行を収集
     struct ParsedRow {
         geo: String,
@@ -111,6 +152,11 @@ pub fn load_csv_from_reader<R: BufRead>(
         media: Vec<f64>,
         spend: Vec<f64>,
         controls: Vec<f64>,
+        reach: Vec<f64>,
+        frequency: Vec<f64>,
+        rf_spend: Vec<f64>,
+        organic_media: Vec<f64>,
+        non_media: Vec<f64>,
     }
 
     let mut rows = Vec::new();
@@ -178,6 +224,28 @@ pub fn load_csv_from_reader<R: BufRead>(
             controls.push(parse_f64(col_i, &schema.control_columns[c_i])?);
         }
 
+        let mut reach = Vec::with_capacity(rf_indices.len());
+        let mut frequency = Vec::with_capacity(rf_indices.len());
+        let mut rf_spend = Vec::with_capacity(rf_indices.len());
+        for (r_i, &(rc_i, fr_i, sp_i)) in rf_indices.iter().enumerate() {
+            reach.push(parse_f64(rc_i, &schema.rf_channels[r_i].reach_column)?);
+            frequency.push(parse_f64(fr_i, &schema.rf_channels[r_i].frequency_column)?);
+            rf_spend.push(parse_f64(sp_i, &schema.rf_channels[r_i].spend_column)?);
+        }
+
+        let mut organic_media = Vec::with_capacity(organic_indices.len());
+        for (o_i, &col_i) in organic_indices.iter().enumerate() {
+            organic_media.push(parse_f64(
+                col_i,
+                &schema.organic_media_channels[o_i].media_column,
+            )?);
+        }
+
+        let mut non_media = Vec::with_capacity(non_media_indices.len());
+        for (n_i, &col_i) in non_media_indices.iter().enumerate() {
+            non_media.push(parse_f64(col_i, &schema.non_media_treatment_columns[n_i])?);
+        }
+
         geo_set.insert(geo.clone());
         time_set.insert(time.clone());
         rows.push(ParsedRow {
@@ -189,6 +257,11 @@ pub fn load_csv_from_reader<R: BufRead>(
             media,
             spend,
             controls,
+            reach,
+            frequency,
+            rf_spend,
+            organic_media,
+            non_media,
         });
     }
 
@@ -204,6 +277,9 @@ pub fn load_csv_from_reader<R: BufRead>(
     let t = times.len();
     let m = schema.media_channels.len();
     let c = schema.control_columns.len();
+    let rf_n = schema.rf_channels.len();
+    let om_n = schema.organic_media_channels.len();
+    let nm_n = schema.non_media_treatment_columns.len();
 
     let geo_to_idx: HashMap<&str, usize> = geos
         .iter()
@@ -224,6 +300,31 @@ pub fn load_csv_from_reader<R: BufRead>(
     let mut media_spend = Array3D::zeros(g, t, m);
     let mut controls = if c > 0 {
         Some(Array3D::zeros(g, t, c))
+    } else {
+        None
+    };
+    let mut reach = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut frequency = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut rf_spend = if rf_n > 0 {
+        Some(Array3D::zeros(g, t, rf_n))
+    } else {
+        None
+    };
+    let mut organic_media = if om_n > 0 {
+        Some(Array3D::zeros(g, t, om_n))
+    } else {
+        None
+    };
+    let mut non_media_data = if nm_n > 0 {
+        Some(Array3D::zeros(g, t, nm_n))
     } else {
         None
     };
@@ -263,6 +364,25 @@ pub fn load_csv_from_reader<R: BufRead>(
                 ctrl_arr.set(gi, ti, ci, row.controls[ci]);
             }
         }
+        if let (Some(rc_arr), Some(fr_arr), Some(sp_arr)) =
+            (reach.as_mut(), frequency.as_mut(), rf_spend.as_mut())
+        {
+            for ri in 0..rf_n {
+                rc_arr.set(gi, ti, ri, row.reach[ri]);
+                fr_arr.set(gi, ti, ri, row.frequency[ri]);
+                sp_arr.set(gi, ti, ri, row.rf_spend[ri]);
+            }
+        }
+        if let Some(om_arr) = organic_media.as_mut() {
+            for oi in 0..om_n {
+                om_arr.set(gi, ti, oi, row.organic_media[oi]);
+            }
+        }
+        if let Some(nm_arr) = non_media_data.as_mut() {
+            for ni in 0..nm_n {
+                nm_arr.set(gi, ti, ni, row.non_media[ni]);
+            }
+        }
     }
 
     if let Some(missing_idx) = seen.iter().position(|&v| !v) {
@@ -290,14 +410,22 @@ pub fn load_csv_from_reader<R: BufRead>(
         media,
         media_spend,
         controls,
-        rf_channels: Vec::new(),
-        reach: None,
-        frequency: None,
-        rf_spend: None,
-        organic_media_channels: Vec::new(),
-        organic_media: None,
-        non_media_treatments: Vec::new(),
-        non_media_data: None,
+        rf_channels: schema
+            .rf_channels
+            .iter()
+            .map(|s| s.channel_name.clone())
+            .collect(),
+        reach,
+        frequency,
+        rf_spend,
+        organic_media_channels: schema
+            .organic_media_channels
+            .iter()
+            .map(|s| s.channel_name.clone())
+            .collect(),
+        organic_media,
+        non_media_treatments: schema.non_media_treatment_columns.clone(),
+        non_media_data,
     };
 
     input.validate()?;
