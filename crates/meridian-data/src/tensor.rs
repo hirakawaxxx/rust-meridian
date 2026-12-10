@@ -15,7 +15,9 @@ impl Array2D {
     /// 形状と要素ベクタから 2 次元配列を構築する。
     pub fn from_vec(d0: usize, d1: usize, data: Vec<f64>) -> Result<Self, DataError> {
         let expected = d0.checked_mul(d1).ok_or_else(|| {
-            DataError::InvalidDimensions(format!("2D 配列のサイズがオーバーフローしました: ({d0}, {d1})"))
+            DataError::InvalidDimensions(format!(
+                "2D 配列のサイズがオーバーフローしました: ({d0}, {d1})"
+            ))
         })?;
         if data.len() != expected {
             return Err(DataError::InvalidDimensions(format!(

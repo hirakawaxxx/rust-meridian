@@ -121,10 +121,14 @@ impl InputData {
         let n = self.n_non_media_treatments();
 
         if g == 0 {
-            return Err(DataError::InvalidDimensions("geos は 1 件以上必要です".into()));
+            return Err(DataError::InvalidDimensions(
+                "geos は 1 件以上必要です".into(),
+            ));
         }
         if t == 0 {
-            return Err(DataError::InvalidDimensions("times は 1 件以上必要です".into()));
+            return Err(DataError::InvalidDimensions(
+                "times は 1 件以上必要です".into(),
+            ));
         }
         if tm < t {
             return Err(DataError::InvalidDimensions(format!(

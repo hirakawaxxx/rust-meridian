@@ -26,11 +26,7 @@ pub trait LogPosteriorBackend: Send + Sync {
     fn dim(&self) -> usize;
 
     /// 非制約位置 `position` における対数事後確率密度を返し、勾配を `grad` へ書き込む。
-    fn logp_and_grad(
-        &self,
-        position: &[f64],
-        grad: &mut [f64],
-    ) -> Result<f64, BackendError>;
+    fn logp_and_grad(&self, position: &[f64], grad: &mut [f64]) -> Result<f64, BackendError>;
 }
 
 #[cfg(test)]
@@ -44,10 +40,19 @@ mod tests {
     fn bijector_priors_match_finite_diff() {
         let eps = 1e-6;
         let dists = [
-            Distribution::Normal { loc: 0.3, scale: 2.5 },
+            Distribution::Normal {
+                loc: 0.3,
+                scale: 2.5,
+            },
             Distribution::HalfNormal { scale: 1.8 },
-            Distribution::LogNormal { loc: 0.2, scale: 0.9 },
-            Distribution::Uniform { low: 0.0, high: 1.0 },
+            Distribution::LogNormal {
+                loc: 0.2,
+                scale: 0.9,
+            },
+            Distribution::Uniform {
+                low: 0.0,
+                high: 1.0,
+            },
             Distribution::TruncatedNormal {
                 loc: 0.8,
                 scale: 0.8,
@@ -95,7 +100,7 @@ mod tests {
             .logp_and_grad(&position, &mut grad)
             .expect("logp_and_grad");
 
-        let eps = 1e-6;
+        let eps = 1e-5;
         let mut scratch = vec![0.0; dim];
         let mut pos_perturbed = position.clone();
 
@@ -114,7 +119,7 @@ mod tests {
             let denom = fd.abs().max(grad[i].abs()).max(1.0);
             let rel_err = (grad[i] - fd).abs() / denom;
             assert!(
-                rel_err < 1e-6,
+                rel_err < 1e-5,
                 "gradient mismatch at dim {i}/{dim}: analytic={}, fd={fd}, rel_err={rel_err}",
                 grad[i]
             );

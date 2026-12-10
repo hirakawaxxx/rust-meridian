@@ -2,9 +2,7 @@
 
 use meridian_backend::ConstrainedParams;
 use meridian_data::{InputData, ScaledInputData};
-use meridian_model::{
-    ModelSpec, adstock_weights_into, apply_adstock_1d_values_into, hill_value,
-};
+use meridian_model::{ModelSpec, adstock_weights_into, apply_adstock_1d_values_into, hill_value};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -100,9 +98,7 @@ impl ResponseGrid {
 
         let all_draws: Vec<&ConstrainedParams> = constrained_chains.iter().flatten().collect();
         if all_draws.is_empty() {
-            return Err(AnalysisError::InvalidInput(
-                "事後サンプルが空です".into(),
-            ));
+            return Err(AnalysisError::InvalidInput("事後サンプルが空です".into()));
         }
 
         // グリッド倍率列の生成
@@ -217,8 +213,7 @@ impl ResponseGrid {
                                         continue;
                                     }
                                     for ti in 0..tm {
-                                        hill_buf[ti] =
-                                            hill_value(series[ti] * mult_val, ec, slope);
+                                        hill_buf[ti] = hill_value(series[ti] * mult_val, ec, slope);
                                     }
                                     apply_adstock_1d_values_into(
                                         &hill_buf,

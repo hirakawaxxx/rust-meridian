@@ -10,8 +10,7 @@ pub use diagnostics::{
     diagnose_posterior, quantile_sorted,
 };
 pub use metrics::{
-    AnalysisReport, ChannelMetrics, analyze_posterior,
-    compute_channel_incremental_outcome_for_draw,
+    AnalysisReport, ChannelMetrics, analyze_posterior, compute_channel_incremental_outcome_for_draw,
 };
 pub use optimizer::{
     BudgetScenario, ChannelAllocation, ChannelResponseCurve, GridConfig, OptimizationResult,
@@ -43,14 +42,13 @@ mod tests {
     fn split_rhat_detects_convergence_and_non_convergence() {
         // 収束している 4 チェーン（同一分布付近の独立サンプル）
         let converged: Vec<Vec<f64>> = (0..4)
-            .map(|c| {
-                (0..200)
-                    .map(|i| ((i * 7 + c * 13) as f64).sin())
-                    .collect()
-            })
+            .map(|c| (0..200).map(|i| ((i * 7 + c * 13) as f64).sin()).collect())
             .collect();
         let (rhat_ok, ess_ok) = compute_split_rhat_and_ess(&converged);
-        assert!(rhat_ok < 1.05, "expected converged R-hat < 1.05, got {rhat_ok}");
+        assert!(
+            rhat_ok < 1.05,
+            "expected converged R-hat < 1.05, got {rhat_ok}"
+        );
         assert!(ess_ok > 100.0, "expected high ESS, got {ess_ok}");
 
         // 収束していない 2 チェーン（平均が大きく乖離）
@@ -59,8 +57,14 @@ mod tests {
             (0..200).map(|i| 10.0 + 0.1 * (i as f64).cos()).collect(),
         ];
         let (rhat_bad, ess_bad) = compute_split_rhat_and_ess(&diverged);
-        assert!(rhat_bad > 2.0, "expected non-converged R-hat > 2.0, got {rhat_bad}");
-        assert!(ess_bad < 20.0, "expected low ESS for diverged chains, got {ess_bad}");
+        assert!(
+            rhat_bad > 2.0,
+            "expected non-converged R-hat > 2.0, got {rhat_bad}"
+        );
+        assert!(
+            ess_bad < 20.0,
+            "expected low ESS for diverged chains, got {ess_bad}"
+        );
     }
 
     #[test]

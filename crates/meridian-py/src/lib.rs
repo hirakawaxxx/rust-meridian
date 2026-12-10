@@ -110,8 +110,8 @@ fn parse_data_and_spec(
     data_config_json: &str,
     spec_json: Option<&str>,
 ) -> Result<(InputData, ModelSpec), String> {
-    let data_cfg: DataConfigJson =
-        serde_json::from_str(data_config_json).map_err(|e| format!("data_config JSON エラー: {e}"))?;
+    let data_cfg: DataConfigJson = serde_json::from_str(data_config_json)
+        .map_err(|e| format!("data_config JSON エラー: {e}"))?;
     let schema = data_cfg.to_csv_schema()?;
     let input = load_csv_from_path(csv_path, &schema).map_err(|e| e.to_string())?;
 
@@ -141,10 +141,7 @@ impl PyFittedModel {
         if let Some(cached) = self.constrained_cache.get() {
             return Ok(cached.as_slice());
         }
-        let draws = self
-            .inner
-            .constrained_draws()
-            .map_err(|e| e.to_string())?;
+        let draws = self.inner.constrained_draws().map_err(|e| e.to_string())?;
         let _ = self.constrained_cache.set(draws);
         Ok(self.constrained_cache.get().unwrap().as_slice())
     }
@@ -293,9 +290,8 @@ fn fit_csv(
     let spec_json = spec_json.map(|s| s.to_string());
 
     py.allow_threads(move || {
-        let (input, spec) =
-            parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
-                .map_err(to_py_err)?;
+        let (input, spec) = parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
+            .map_err(to_py_err)?;
         let backend = CpuF64Backend::new(&input, spec.clone(), None).map_err(to_py_err)?;
         let trace = sample_posterior(
             &backend,
@@ -309,18 +305,16 @@ fn fit_csv(
             },
         )
         .map_err(to_py_err)?;
-        Ok(PyFittedModel::from_fitted(FittedModel::new(input, spec, trace)))
+        Ok(PyFittedModel::from_fitted(FittedModel::new(
+            input, spec, trace,
+        )))
     })
 }
 
 /// 比較検証用: 非制約パラメータ空間の次元数を返す。
 #[pyfunction]
 #[pyo3(signature = (csv_path, data_config_json, spec_json = None))]
-fn model_dim(
-    csv_path: &str,
-    data_config_json: &str,
-    spec_json: Option<&str>,
-) -> PyResult<usize> {
+fn model_dim(csv_path: &str, data_config_json: &str, spec_json: Option<&str>) -> PyResult<usize> {
     let (input, spec) =
         parse_data_and_spec(csv_path, data_config_json, spec_json).map_err(to_py_err)?;
     let backend = CpuF64Backend::new(&input, spec, None).map_err(to_py_err)?;
@@ -340,7 +334,9 @@ fn eval_logp_and_grad(
         parse_data_and_spec(csv_path, data_config_json, spec_json).map_err(to_py_err)?;
     let backend = CpuF64Backend::new(&input, spec, None).map_err(to_py_err)?;
     let mut grad = vec![0.0; backend.dim()];
-    let logp = backend.logp_and_grad(&position, &mut grad).map_err(to_py_err)?;
+    let logp = backend
+        .logp_and_grad(&position, &mut grad)
+        .map_err(to_py_err)?;
     Ok((logp, grad))
 }
 
@@ -451,9 +447,8 @@ fn sample_prior_json(
     let spec_json = spec_json.map(|s| s.to_string());
 
     py.allow_threads(move || {
-        let (input, spec) =
-            parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
-                .map_err(to_py_err)?;
+        let (input, spec) = parse_data_and_spec(&csv_path, &data_config_json, spec_json.as_deref())
+            .map_err(to_py_err)?;
         let backend = CpuF64Backend::new(&input, spec, None).map_err(to_py_err)?;
         let draws = sample_prior(&backend, n_draws, seed).map_err(to_py_err)?;
         serde_json::to_string(&draws).map_err(to_py_err)

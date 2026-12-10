@@ -294,7 +294,8 @@ pub fn transform_media_1d_into(
                 acc += w[s] * xv;
                 dacc += dw[s] * xv;
             }
-            let (h, dh_dq, dh_dec, dh_dslope) = hill_and_grads_fast(acc, ec, slope, need_slope_grad);
+            let (h, dh_dq, dh_dec, dh_dslope) =
+                hill_and_grads_fast(acc, ec, slope, need_slope_grad);
             out_val[t] = h;
             out_da[t] = dh_dq * dacc;
             out_dec[t] = dh_dec;

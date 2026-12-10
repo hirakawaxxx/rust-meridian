@@ -60,7 +60,9 @@ fn main() {
     }
     let gpu_us_per_eval = t_eval_gpu.elapsed().as_secs_f64() * 1e6 / (n_eval as f64);
 
-    println!("\n[1] Log-Posterior & Gradient Accuracy & Single-Eval Latency (10 geos x 104w, dim={dim})");
+    println!(
+        "\n[1] Log-Posterior & Gradient Accuracy & Single-Eval Latency (10 geos x 104w, dim={dim})"
+    );
     println!("  logp_cpu={lp_cpu:.6}, logp_gpu={lp_gpu:.6}, rel_err={lp_rel_err:.2e}");
     println!("  max_grad_rel_err={max_grad_rel_err:.2e}");
     println!(
@@ -122,8 +124,7 @@ fn main() {
         n_knots: Some(20),
         ..Default::default()
     };
-    let large_cpu_backend =
-        CpuF64Backend::new(&large_ds.input, large_spec.clone(), None).unwrap();
+    let large_cpu_backend = CpuF64Backend::new(&large_ds.input, large_spec.clone(), None).unwrap();
     let large_draws = vec![sample_prior(&large_cpu_backend, 2000, 42).unwrap()];
 
     let grid_cfg = GridConfig {
@@ -151,7 +152,9 @@ fn main() {
         .map(|(a, b)| (a - b).abs() / a.abs().max(1.0))
         .fold(0.0f64, f64::max);
 
-    println!("\n[3] Large Response Grid Precomputation (2,000 draws x 201 multipliers x 25 geos x 104w)");
+    println!(
+        "\n[3] Large Response Grid Precomputation (2,000 draws x 201 multipliers x 25 geos x 104w)"
+    );
     println!("  CPU f64 (rayon): {cpu_grid_sec:.3}s");
     println!(
         "  GPU f32 (Metal): {gpu_grid_sec:.3}s (speedup: {:.2}x)",

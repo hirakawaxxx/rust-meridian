@@ -43,8 +43,9 @@ impl FittedModel {
 
     /// JSON ファイルから学習済みモデルを復元する。
     pub fn load_json(path: impl AsRef<Path>) -> Result<Self, AnalysisError> {
-        let content = fs::read_to_string(path.as_ref())
-            .map_err(|e| AnalysisError::InvalidInput(format!("{}: {e}", path.as_ref().display())))?;
+        let content = fs::read_to_string(path.as_ref()).map_err(|e| {
+            AnalysisError::InvalidInput(format!("{}: {e}", path.as_ref().display()))
+        })?;
         let model: Self = serde_json::from_str(&content)
             .map_err(|e| AnalysisError::Serialization(e.to_string()))?;
         model

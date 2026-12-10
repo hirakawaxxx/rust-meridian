@@ -6,9 +6,13 @@ pub mod synthetic;
 pub mod tensor;
 pub mod transformers;
 
-pub use csv_loader::{CsvSchema, MediaColumnSpec, load_csv_from_path, load_csv_from_reader, load_csv_from_str};
+pub use csv_loader::{
+    CsvSchema, MediaColumnSpec, load_csv_from_path, load_csv_from_reader, load_csv_from_str,
+};
 pub use input_data::InputData;
-pub use synthetic::{SyntheticChannelParams, SyntheticConfig, SyntheticDataset, generate_synthetic_dataset};
+pub use synthetic::{
+    SyntheticChannelParams, SyntheticConfig, SyntheticDataset, generate_synthetic_dataset,
+};
 pub use tensor::{Array2D, Array3D};
 pub use transformers::{ControlTransformer, KpiTransformer, MediaTransformer, ScaledInputData};
 
@@ -140,20 +144,30 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
     fn reject_negative_media_and_non_positive_population() {
         let mut data = load_csv_from_str(sample_csv(), &sample_schema()).unwrap();
         data.media.set(0, 0, 0, -1.0);
-        assert!(matches!(data.validate(), Err(DataError::ValidationError(_))));
+        assert!(matches!(
+            data.validate(),
+            Err(DataError::ValidationError(_))
+        ));
 
         let mut data2 = load_csv_from_str(sample_csv(), &sample_schema()).unwrap();
         data2.population[0] = 0.0;
-        assert!(matches!(data2.validate(), Err(DataError::ValidationError(_))));
+        assert!(matches!(
+            data2.validate(),
+            Err(DataError::ValidationError(_))
+        ));
 
         let mut data3 = load_csv_from_str(sample_csv(), &sample_schema()).unwrap();
         data3.kpi.set(0, 0, f64::NAN);
-        assert!(matches!(data3.validate(), Err(DataError::NonFiniteValue(_))));
+        assert!(matches!(
+            data3.validate(),
+            Err(DataError::NonFiniteValue(_))
+        ));
     }
 
     #[test]
     fn generate_synthetic_multi_geo_and_national() {
-        let ds = generate_synthetic_dataset(SyntheticConfig::default()).expect("multi geo synthetic");
+        let ds =
+            generate_synthetic_dataset(SyntheticConfig::default()).expect("multi geo synthetic");
         assert_eq!(ds.input.n_geos(), 5);
         assert_eq!(ds.input.n_times(), 52);
         assert_eq!(ds.input.n_media_channels(), 2);
@@ -178,7 +192,8 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
         // KPI: 平均 0・標準偏差 1 になっていること
         let kpi_vals = scaled.kpi_scaled.as_slice();
         let mean = kpi_vals.iter().sum::<f64>() / (kpi_vals.len() as f64);
-        let var = kpi_vals.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (kpi_vals.len() as f64);
+        let var =
+            kpi_vals.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (kpi_vals.len() as f64);
         assert!(mean.abs() < 1e-12, "kpi mean={mean}");
         assert!((var.sqrt() - 1.0).abs() < 1e-12, "kpi std={}", var.sqrt());
 
@@ -193,8 +208,17 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
             .media_transformer
             .inverse(&scaled.media_scaled)
             .unwrap();
-        for (&orig, &rest) in ds.input.media.as_slice().iter().zip(media_restored.as_slice()) {
-            assert!((orig - rest).abs() < 1e-8, "media mismatch: {orig} vs {rest}");
+        for (&orig, &rest) in ds
+            .input
+            .media
+            .as_slice()
+            .iter()
+            .zip(media_restored.as_slice())
+        {
+            assert!(
+                (orig - rest).abs() < 1e-8,
+                "media mismatch: {orig} vs {rest}"
+            );
         }
         let (g, tm, m) = scaled.media_scaled.shape();
         for mi in 0..m {
@@ -226,7 +250,10 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
             .inverse(ctrl_scaled)
             .unwrap();
         for (&orig, &rest) in ctrl_orig.as_slice().iter().zip(ctrl_restored.as_slice()) {
-            assert!((orig - rest).abs() < 1e-8, "ctrl mismatch: {orig} vs {rest}");
+            assert!(
+                (orig - rest).abs() < 1e-8,
+                "ctrl mismatch: {orig} vs {rest}"
+            );
         }
     }
 
@@ -249,7 +276,12 @@ west,2026-01-05,2000.0,20000.0,900.0,360.0
         let c_scaled = c_tr.forward(&controls).unwrap();
         assert!(c_scaled.as_slice().iter().all(|&v| v == 0.0));
         let c_restored = c_tr.inverse(&c_scaled).unwrap();
-        assert!(c_restored.as_slice().iter().all(|&v| (v - 5.0).abs() < 1e-12));
+        assert!(
+            c_restored
+                .as_slice()
+                .iter()
+                .all(|&v| (v - 5.0).abs() < 1e-12)
+        );
 
         // 増分逆変換の検証（切片 mean を足さずに std * pop だけ掛かる）
         let k_tr = KpiTransformer::fit(&kpi, &pop).unwrap();

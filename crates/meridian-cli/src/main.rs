@@ -120,7 +120,8 @@ impl DataConfigJson {
 
 /// `ModelSpec` JSON または `mmm-studio` の `resolved_config` JSON を読み込む。
 fn load_model_spec(path: &Path) -> Result<ModelSpec, CliError> {
-    let text = fs::read_to_string(path).map_err(|e| CliError::Io(format!("{}: {e}", path.display())))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| CliError::Io(format!("{}: {e}", path.display())))?;
     ModelSpec::from_json_str(&text).map_err(CliError::Args)
 }
 
@@ -250,8 +251,7 @@ fn cmd_generate_sample(args: &[String]) -> Result<(), CliError> {
             media_to_channel,
             media_spend_to_channel,
         };
-        let json =
-            serde_json::to_string_pretty(&cfg).map_err(|e| CliError::Json(e.to_string()))?;
+        let json = serde_json::to_string_pretty(&cfg).map_err(|e| CliError::Json(e.to_string()))?;
         fs::write(cfg_path, json).map_err(|e| CliError::Io(format!("{cfg_path}: {e}")))?;
     }
 
@@ -288,8 +288,8 @@ fn cmd_fit(args: &[String]) -> Result<(), CliError> {
 
     let backend = CpuF64Backend::new(&input, spec.clone(), None)
         .map_err(|e| CliError::Runtime(e.to_string()))?;
-    let trace = sample_posterior(&backend, sample_cfg)
-        .map_err(|e| CliError::Runtime(e.to_string()))?;
+    let trace =
+        sample_posterior(&backend, sample_cfg).map_err(|e| CliError::Runtime(e.to_string()))?;
 
     let fitted = FittedModel::new(input, spec, trace);
     fitted
@@ -383,8 +383,7 @@ fn cmd_optimize(args: &[String]) -> Result<(), CliError> {
 
     let result = optimize_budget(&grid, scenario, budget_bins)
         .map_err(|e| CliError::Runtime(e.to_string()))?;
-    let json =
-        serde_json::to_string_pretty(&result).map_err(|e| CliError::Json(e.to_string()))?;
+    let json = serde_json::to_string_pretty(&result).map_err(|e| CliError::Json(e.to_string()))?;
 
     if let Some(out_json) = flags.get("--out-json") {
         fs::write(out_json, json).map_err(|e| CliError::Io(format!("{out_json}: {e}")))?;
@@ -407,9 +406,7 @@ fn run_cli(args: &[String]) -> Result<(), CliError> {
         "analyze" => cmd_analyze(rest),
         "optimize" => cmd_optimize(rest),
         "-h" | "--help" | "help" => {
-            println!(
-                "Usage: rust-meridian <generate-sample|fit|analyze|optimize> [OPTIONS]"
-            );
+            println!("Usage: rust-meridian <generate-sample|fit|analyze|optimize> [OPTIONS]");
             Ok(())
         }
         other => Err(CliError::Args(format!("未知のサブコマンド: {other}"))),

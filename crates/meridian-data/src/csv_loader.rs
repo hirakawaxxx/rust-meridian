@@ -35,7 +35,10 @@ pub struct MediaColumnSpec {
 }
 
 /// ファイルパスからロング形式 CSV を読み込み、`InputData` を構築・検証する。
-pub fn load_csv_from_path(path: impl AsRef<Path>, schema: &CsvSchema) -> Result<InputData, DataError> {
+pub fn load_csv_from_path(
+    path: impl AsRef<Path>,
+    schema: &CsvSchema,
+) -> Result<InputData, DataError> {
     let file = File::open(path.as_ref())
         .map_err(|e| DataError::IoError(format!("{}: {e}", path.as_ref().display())))?;
     load_csv_from_reader(BufReader::new(file), schema)
@@ -69,10 +72,9 @@ pub fn load_csv_from_reader<R: BufRead>(
         .collect();
 
     let find_col = |name: &str| -> Result<usize, DataError> {
-        col_index
-            .get(name)
-            .copied()
-            .ok_or_else(|| DataError::CsvParseError(format!("必須列 '{name}' がヘッダに見つかりません")))
+        col_index.get(name).copied().ok_or_else(|| {
+            DataError::CsvParseError(format!("必須列 '{name}' がヘッダに見つかりません"))
+        })
     };
 
     let geo_idx = schema.geo_column.as_deref().map(find_col).transpose()?;
@@ -147,13 +149,19 @@ pub fn load_csv_from_reader<R: BufRead>(
         let time = fields[time_idx].trim().to_string();
         let kpi = parse_f64(kpi_idx, &schema.kpi_column)?;
         let population = match pop_idx {
-            Some(i) => parse_f64(i, schema.population_column.as_deref().unwrap_or("population"))?,
+            Some(i) => parse_f64(
+                i,
+                schema.population_column.as_deref().unwrap_or("population"),
+            )?,
             None => 1.0,
         };
         let rpk = match rpk_idx {
             Some(i) => Some(parse_f64(
                 i,
-                schema.revenue_per_kpi_column.as_deref().unwrap_or("revenue_per_kpi"),
+                schema
+                    .revenue_per_kpi_column
+                    .as_deref()
+                    .unwrap_or("revenue_per_kpi"),
             )?),
             None => None,
         };
@@ -185,7 +193,9 @@ pub fn load_csv_from_reader<R: BufRead>(
     }
 
     if rows.is_empty() {
-        return Err(DataError::CsvParseError("CSV にデータ行がありません".into()));
+        return Err(DataError::CsvParseError(
+            "CSV にデータ行がありません".into(),
+        ));
     }
 
     let geos: Vec<String> = geo_set.into_iter().collect();
@@ -276,10 +286,7 @@ pub fn load_csv_from_reader<R: BufRead>(
         control_variables: schema.control_columns.clone(),
         kpi,
         revenue_per_kpi,
-        population: population
-            .into_iter()
-            .map(|v| v.unwrap_or(1.0))
-            .collect(),
+        population: population.into_iter().map(|v| v.unwrap_or(1.0)).collect(),
         media,
         media_spend,
         controls,
