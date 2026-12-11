@@ -42,38 +42,16 @@ def get_peak_rss_mb() -> float:
 
 
 def load_rust_meridian():
-    """インストール済みまたは target/release/librust_meridian.dylib から rust_meridian を読み込む。"""
-    try:
-        import rust_meridian  # type: ignore
-
-        return rust_meridian
-    except ImportError:
-        pass
-
+    """インストール済みまたはリポジトリ内 `python/rust_meridian` 経由で `rust_meridian` を読み込む。"""
     repo_root = Path(__file__).resolve().parent.parent
-    candidates = [
-        repo_root / "target" / "release" / "librust_meridian.dylib",
-        repo_root / "target" / "release" / "librust_meridian.so",
-        repo_root / "target" / "debug" / "librust_meridian.dylib",
-        repo_root / "target" / "debug" / "librust_meridian.so",
-    ]
-    lib_path = next((p for p in candidates if p.exists()), None)
-    if lib_path is None:
-        raise RuntimeError(
-            "rust_meridian が見つかりません。先に "
-            "`cargo build --release -p meridian-py --features extension-module` を実行してください。"
-        )
+    py_src = str(repo_root / "python")
+    if py_src not in sys.path:
+        sys.path.insert(0, py_src)
 
-    # Python の拡張モジュールローダーは .so 拡張子を要求するため、一時ディレクトリにコピーして読み込む
-    so_dir = Path(tempfile.mkdtemp(prefix="rust_meridian_so_"))
-    so_path = so_dir / "rust_meridian.so"
-    shutil.copy2(lib_path, so_path)
-    spec = importlib.util.spec_from_file_location("rust_meridian", so_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["rust_meridian"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    import rust_meridian  # type: ignore
+
+    rust_meridian.get_native()
+    return rust_meridian
 
 
 def run_rust_benchmark(

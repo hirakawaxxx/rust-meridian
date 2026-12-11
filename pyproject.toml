@@ -11,4 +11,5 @@ requires-python = ">=3.10"
 [tool.maturin]
 manifest-path = "crates/meridian-py/Cargo.toml"
 features = ["extension-module"]
-module-name = "rust_meridian"
+python-source = "python"
+module-name = "rust_meridian._native"

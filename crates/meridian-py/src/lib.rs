@@ -639,7 +639,7 @@ fn sample_prior_json(
 }
 
 #[pymodule]
-fn rust_meridian(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFittedModel>()?;
     m.add_function(wrap_pyfunction!(fit_csv, m)?)?;
     m.add_function(wrap_pyfunction!(sample_prior_json, m)?)?;
