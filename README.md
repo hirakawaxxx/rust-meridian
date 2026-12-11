@@ -9,6 +9,9 @@
 <br/>
 
 <p align="center">
+  <a href="https://pypi.org/project/rust-meridian/">
+    <img src="https://img.shields.io/pypi/v/rust-meridian?color=blue&logo=pypi&logoColor=white" alt="PyPI">
+  </a>
   <a href="https://github.com/hirakawaxxx/rust-meridian/actions/workflows/ci.yml">
     <img src="https://github.com/hirakawaxxx/rust-meridian/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
@@ -149,13 +152,60 @@ flowchart LR
 <a id="quick-start"></a>
 ## Quick Start
 
-### 1. Build &amp; Test (Rust)
+### 1. Install from PyPI (No Rust toolchain required)
+
+Pre-built `abi3` wheels are published for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), and Windows (`x64`) on Python 3.10+.
+
+```bash
+# Using uv
+uv add rust-meridian
+# With optional pandas / xarray / ArviZ exports
+uv add "rust-meridian[all]"
+
+# Or using pip
+pip install rust-meridian
+```
+
+#### Drop-in Google Meridian API
+
+```python
+from rust_meridian.data import load
+from rust_meridian.model import model, spec
+from rust_meridian.analysis import analyzer, optimizer
+
+loader = load.CsvDataLoader(
+    csv_path="/tmp/sample.csv",
+    kpi_type="revenue",
+    coord_to_columns=load.CoordToColumns(
+        geo="geo",
+        time="time",
+        kpi="kpi",
+        population="population",
+        controls=["control_0"],
+        media=["channel_0_imp", "channel_1_imp"],
+        media_spend=["channel_0_spend", "channel_1_spend"],
+    ),
+    media_to_channel={"channel_0_imp": "channel_0", "channel_1_imp": "channel_1"},
+    media_spend_to_channel={"channel_0_spend": "channel_0", "channel_1_spend": "channel_1"},
+)
+mmm = model.Meridian(input_data=loader.load(), model_spec=spec.ModelSpec(max_lag=4, knots=6))
+mmm.sample_posterior(n_chains=4, n_adapt=500, n_burnin=0, n_keep=500, seed=42)
+
+summary = analyzer.Analyzer(mmm).summary_metrics()
+opt = optimizer.BudgetOptimizer(mmm).optimize(fixed_budget=True)
+print("Optimal outcome:", opt.optimal_total_outcome)
+```
+
+> [!TIP]
+> To run existing `google-meridian` scripts without rewriting `from meridian...` imports, call `import rust_meridian; rust_meridian.install_as_meridian()` at the top of your script.
+
+### 2. Build &amp; Test from Source (Rust)
 
 ```bash
 cargo test --workspace --exclude meridian-py --exclude meridian-gpu --release
 ```
 
-### 2. End-to-End CLI Workflow
+### 3. End-to-End CLI Workflow
 
 ```bash
 # 1. Generate synthetic CSV + mmm-studio-compatible data_config.json
@@ -183,29 +233,6 @@ cargo run --release --bin rust-meridian -- optimize \
   --model /tmp/fitted_model.json \
   --step 0.02 \
   --out-json /tmp/optimization.json
-```
-
-### 3. Python Binding (`rust_meridian`)
-
-```bash
-# Build the PyO3 extension module (macOS / Linux)
-cargo build --release -p meridian-py --features extension-module
-```
-
-```python
-import json, rust_meridian
-
-fitted = rust_meridian.fit_csv(
-    "/tmp/sample.csv",
-    open("/tmp/data_config.json").read(),
-    chains=4,
-    warmup=500,
-    draws=500,
-)
-report = json.loads(fitted.analyze_json(0.01))
-opt = json.loads(fitted.optimize_json(step=0.05))
-print("Max R-hat:", report["diagnostics"]["max_r_hat"])
-print("Optimal outcome:", opt["optimal_total_outcome"])
 ```
 
 ---
