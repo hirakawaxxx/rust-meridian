@@ -7,8 +7,9 @@ pub mod tensor;
 pub mod transformers;
 
 pub use csv_loader::{
-    CsvSchema, MediaColumnSpec, OrganicMediaColumnSpec, RfColumnSpec, load_csv_from_path,
-    load_csv_from_reader, load_csv_from_str,
+    CoordToColumnsJson, CsvSchema, DataConfigJson, MediaColumnSpec, OrganicMediaColumnSpec,
+    RfColumnSpec, load_csv_from_path, load_csv_from_reader, load_csv_from_str,
+    write_input_data_csv_and_config,
 };
 pub use input_data::InputData;
 pub use synthetic::{

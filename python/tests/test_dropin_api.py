@@ -115,6 +115,42 @@ class TestDropInMeridianApi(unittest.TestCase):
             self.assertIs(m_model.Meridian, model.Meridian)
             self.assertIs(m_analyzer.Analyzer, analyzer.Analyzer)
 
+            # Unsupported confidence_level / include_prior must raise NotImplementedError
+            with self.assertRaises(NotImplementedError):
+                an.summary_metrics(confidence_level=0.95)
+            with self.assertRaises(NotImplementedError):
+                an.summary_metrics(include_prior=True)
+
+            # Unknown kwargs must emit UserWarning
+            with self.assertWarns(UserWarning):
+                an.summary_metrics(selected_times=["2024-01-01"])
+
+    def test_rf_channel_included_in_analysis_and_optimization(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rust_meridian_rf_") as tmp:
+            csv_path = os.path.join(tmp, "sample_rf.csv")
+            cfg_path = os.path.join(tmp, "data_config_rf.json")
+            rust_meridian.generate_sample_csv(
+                csv_path, cfg_path, 3, 24, 7, 2, 1, 1, 0, 0
+            )
+            cfg = json.loads(Path(cfg_path).read_text())
+            cols = cfg["coord_to_columns"]
+            loader = load.CsvDataLoader(
+                csv_path=csv_path,
+                coord_to_columns=load.CoordToColumns(**cols),
+                media_to_channel=cfg["media_to_channel"],
+                media_spend_to_channel=cfg["media_spend_to_channel"],
+                reach_to_channel=cfg["reach_to_channel"],
+                frequency_to_channel=cfg["frequency_to_channel"],
+                rf_spend_to_channel=cfg["rf_spend_to_channel"],
+            )
+            mmm = model.Meridian(loader.load(), spec.ModelSpec(max_lag=4, knots=4))
+            mmm.sample_posterior(n_chains=2, n_adapt=80, n_burnin=0, n_keep=80, seed=7)
+            post = analyzer.Analyzer(mmm).summary_metrics().sel(distribution="posterior")
+            self.assertIn("rf_channel_0", post.channel.values)
+            self.assertEqual(len(post.channel.values), 3)
+            opt = optimizer.BudgetOptimizer(mmm).optimize(fixed_budget=True, step=0.2)
+            self.assertEqual(len(opt.to_dict()["allocations"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

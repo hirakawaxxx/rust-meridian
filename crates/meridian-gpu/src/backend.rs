@@ -159,6 +159,29 @@ impl WgpuF32Backend {
                 "WgpuF32Backend は現在 hill_before_adstock=false のみ対応しています".into(),
             ));
         }
+        if input.n_rf_channels() > 0
+            || input.n_organic_media_channels() > 0
+            || input.n_non_media_treatments() > 0
+        {
+            return Err(GpuError::InvalidInput(
+                "WgpuF32Backend は現在 R&F・Organic Media・Non-Media 施策に未対応です（CpuF64Backend を使用してください）".into(),
+            ));
+        }
+        if spec.baseline_geo.is_some_and(|b| b != 0) {
+            return Err(GpuError::InvalidInput(
+                "WgpuF32Backend は現在 baseline_geo=0 のみ対応しています".into(),
+            ));
+        }
+        if spec.media_prior_type != meridian_model::PriorType::Roi {
+            return Err(GpuError::InvalidInput(
+                "WgpuF32Backend は現在 media_prior_type=Roi のみ対応しています".into(),
+            ));
+        }
+        if spec.holdout_mask.is_some() {
+            return Err(GpuError::InvalidInput(
+                "WgpuF32Backend は現在 holdout_mask に未対応です".into(),
+            ));
+        }
         let cpu_ref = CpuF64Backend::new(input, spec.clone(), None)
             .map_err(|e| GpuError::InvalidInput(e.to_string()))?;
         let scaled = ScaledInputData::from_input(input, None)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -103,6 +104,12 @@ class Meridian:
         **_ignored_kwargs: Any,
     ) -> InferenceDataWrapper:
         """Fit the model via parallel Rust NUTS (GIL released)."""
+        if _ignored_kwargs:
+            warnings.warn(
+                f"Unsupported argument(s) ignored in Meridian.sample_posterior(): {sorted(_ignored_kwargs)}",
+                UserWarning,
+                stacklevel=2,
+            )
         native = get_native()
         warmup = int(n_adapt) + int(n_burnin)
         self._fitted_model = native.fit_csv(

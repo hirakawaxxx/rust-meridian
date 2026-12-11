@@ -1,9 +1,11 @@
 //! ロング形式（縦持ち）CSV から `InputData` を構築するローダー。
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use crate::{Array2D, Array3D, DataError, InputData};
 
@@ -473,4 +475,314 @@ fn parse_csv_line(line: &str) -> Result<Vec<String>, DataError> {
 
     fields.push(current);
     Ok(fields)
+}
+
+/// `mmm-studio` / 公式 Meridian 互換の `data_config` JSON 構造。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataConfigJson {
+    pub coord_to_columns: CoordToColumnsJson,
+    #[serde(default)]
+    pub media_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    pub media_spend_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    pub reach_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    pub frequency_to_channel: HashMap<String, String>,
+    #[serde(default)]
+    pub rf_spend_to_channel: HashMap<String, String>,
+}
+
+/// `data_config.json` 内の `coord_to_columns` セクション。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoordToColumnsJson {
+    pub geo: Option<String>,
+    pub time: String,
+    pub kpi: String,
+    pub population: Option<String>,
+    pub revenue_per_kpi: Option<String>,
+    #[serde(default)]
+    pub media: Vec<String>,
+    #[serde(default)]
+    pub media_spend: Vec<String>,
+    #[serde(default)]
+    pub controls: Vec<String>,
+    #[serde(default)]
+    pub reach: Vec<String>,
+    #[serde(default)]
+    pub frequency: Vec<String>,
+    #[serde(default)]
+    pub rf_spend: Vec<String>,
+    #[serde(default)]
+    pub organic_media: Vec<String>,
+    #[serde(default)]
+    pub non_media_treatments: Vec<String>,
+}
+
+impl DataConfigJson {
+    /// JSON 文字列から `DataConfigJson` をパースする。
+    pub fn from_json_str(text: &str) -> Result<Self, DataError> {
+        serde_json::from_str(text)
+            .map_err(|e| DataError::CsvParseError(format!("data_config JSON エラー: {e}")))
+    }
+
+    /// `CsvSchema` へ変換する。
+    pub fn to_csv_schema(&self) -> Result<CsvSchema, DataError> {
+        let mut channel_to_media: HashMap<String, String> = HashMap::new();
+        let mut channel_to_spend: HashMap<String, String> = HashMap::new();
+
+        if !self.media_to_channel.is_empty() && !self.media_spend_to_channel.is_empty() {
+            for (col, ch) in &self.media_to_channel {
+                channel_to_media.insert(ch.clone(), col.clone());
+            }
+            for (col, ch) in &self.media_spend_to_channel {
+                channel_to_spend.insert(ch.clone(), col.clone());
+            }
+        } else if self.coord_to_columns.media.len() == self.coord_to_columns.media_spend.len() {
+            for (m_col, s_col) in self
+                .coord_to_columns
+                .media
+                .iter()
+                .zip(self.coord_to_columns.media_spend.iter())
+            {
+                channel_to_media.insert(m_col.clone(), m_col.clone());
+                channel_to_spend.insert(m_col.clone(), s_col.clone());
+            }
+        } else {
+            return Err(DataError::CsvParseError(
+                "data_config の media / media_spend 列指定が整合していません".into(),
+            ));
+        }
+
+        let mut channel_names: Vec<String> = channel_to_media.keys().cloned().collect();
+        channel_names.sort();
+
+        let mut media_channels = Vec::with_capacity(channel_names.len());
+        for ch in channel_names {
+            let media_column = channel_to_media[&ch].clone();
+            let spend_column = channel_to_spend.get(&ch).cloned().ok_or_else(|| {
+                DataError::CsvParseError(format!(
+                    "チャネル '{ch}' に対応する media_spend 列が data_config にありません"
+                ))
+            })?;
+            media_channels.push(MediaColumnSpec {
+                channel_name: ch,
+                media_column,
+                spend_column,
+            });
+        }
+
+        let mut rf_channels = Vec::new();
+        if !self.reach_to_channel.is_empty()
+            && !self.frequency_to_channel.is_empty()
+            && !self.rf_spend_to_channel.is_empty()
+        {
+            let mut ch_to_reach: HashMap<String, String> = HashMap::new();
+            let mut ch_to_freq: HashMap<String, String> = HashMap::new();
+            let mut ch_to_spend: HashMap<String, String> = HashMap::new();
+            for (col, ch) in &self.reach_to_channel {
+                ch_to_reach.insert(ch.clone(), col.clone());
+            }
+            for (col, ch) in &self.frequency_to_channel {
+                ch_to_freq.insert(ch.clone(), col.clone());
+            }
+            for (col, ch) in &self.rf_spend_to_channel {
+                ch_to_spend.insert(ch.clone(), col.clone());
+            }
+            let mut rf_names: Vec<String> = ch_to_reach.keys().cloned().collect();
+            rf_names.sort();
+            for ch in rf_names {
+                let reach_column = ch_to_reach[&ch].clone();
+                let frequency_column = ch_to_freq.get(&ch).cloned().ok_or_else(|| {
+                    DataError::CsvParseError(format!(
+                        "R&F チャネル '{ch}' に対応する frequency 列がありません"
+                    ))
+                })?;
+                let spend_column = ch_to_spend.get(&ch).cloned().ok_or_else(|| {
+                    DataError::CsvParseError(format!(
+                        "R&F チャネル '{ch}' に対応する rf_spend 列がありません"
+                    ))
+                })?;
+                rf_channels.push(RfColumnSpec {
+                    channel_name: ch,
+                    reach_column,
+                    frequency_column,
+                    spend_column,
+                });
+            }
+        } else if !self.coord_to_columns.reach.is_empty() {
+            if self.coord_to_columns.reach.len() != self.coord_to_columns.frequency.len()
+                || self.coord_to_columns.reach.len() != self.coord_to_columns.rf_spend.len()
+            {
+                return Err(DataError::CsvParseError(
+                    "data_config の reach / frequency / rf_spend 列数が一致しません".into(),
+                ));
+            }
+            for i in 0..self.coord_to_columns.reach.len() {
+                rf_channels.push(RfColumnSpec {
+                    channel_name: self.coord_to_columns.reach[i].clone(),
+                    reach_column: self.coord_to_columns.reach[i].clone(),
+                    frequency_column: self.coord_to_columns.frequency[i].clone(),
+                    spend_column: self.coord_to_columns.rf_spend[i].clone(),
+                });
+            }
+        }
+
+        let organic_media_channels: Vec<OrganicMediaColumnSpec> = self
+            .coord_to_columns
+            .organic_media
+            .iter()
+            .map(|col| OrganicMediaColumnSpec {
+                channel_name: col.clone(),
+                media_column: col.clone(),
+            })
+            .collect();
+
+        Ok(CsvSchema {
+            geo_column: self.coord_to_columns.geo.clone(),
+            time_column: self.coord_to_columns.time.clone(),
+            kpi_column: self.coord_to_columns.kpi.clone(),
+            population_column: self.coord_to_columns.population.clone(),
+            revenue_per_kpi_column: self.coord_to_columns.revenue_per_kpi.clone(),
+            media_channels,
+            control_columns: self.coord_to_columns.controls.clone(),
+            rf_channels,
+            organic_media_channels,
+            non_media_treatment_columns: self.coord_to_columns.non_media_treatments.clone(),
+        })
+    }
+}
+
+/// `InputData` をロング形式 CSV と `mmm-studio` 互換の `data_config.json` へ書き出す。
+pub fn write_input_data_csv_and_config(
+    inp: &InputData,
+    out_csv: impl AsRef<Path>,
+    out_data_config: Option<&Path>,
+) -> Result<(), DataError> {
+    let mut csv = String::from("geo,time,kpi,population");
+    for ch in &inp.media_channels {
+        csv.push_str(&format!(",{ch}_imp,{ch}_spend"));
+    }
+    for ctrl in &inp.control_variables {
+        csv.push_str(&format!(",{ctrl}"));
+    }
+    for rch in &inp.rf_channels {
+        csv.push_str(&format!(",{rch}_reach,{rch}_freq,{rch}_spend"));
+    }
+    for och in &inp.organic_media_channels {
+        csv.push_str(&format!(",{och}"));
+    }
+    for nm in &inp.non_media_treatments {
+        csv.push_str(&format!(",{nm}"));
+    }
+    csv.push('\n');
+
+    for gi in 0..inp.n_geos() {
+        for ti in 0..inp.n_times() {
+            csv.push_str(&format!(
+                "{},{},{:.6},{:.2}",
+                inp.geos[gi],
+                inp.times[ti],
+                inp.kpi.get(gi, ti),
+                inp.population[gi]
+            ));
+            for mi in 0..inp.n_media_channels() {
+                csv.push_str(&format!(
+                    ",{:.6},{:.6}",
+                    inp.media.get(gi, ti, mi),
+                    inp.media_spend.get(gi, ti, mi)
+                ));
+            }
+            if let Some(ctrl) = &inp.controls {
+                for ci in 0..inp.n_controls() {
+                    csv.push_str(&format!(",{:.6}", ctrl.get(gi, ti, ci)));
+                }
+            }
+            if let (Some(rc), Some(fr), Some(sp)) = (&inp.reach, &inp.frequency, &inp.rf_spend) {
+                for ri in 0..inp.n_rf_channels() {
+                    csv.push_str(&format!(
+                        ",{:.6},{:.6},{:.6}",
+                        rc.get(gi, ti, ri),
+                        fr.get(gi, ti, ri),
+                        sp.get(gi, ti, ri)
+                    ));
+                }
+            }
+            if let Some(om) = &inp.organic_media {
+                for oi in 0..inp.n_organic_media_channels() {
+                    csv.push_str(&format!(",{:.6}", om.get(gi, ti, oi)));
+                }
+            }
+            if let Some(nm) = &inp.non_media_data {
+                for ni in 0..inp.n_non_media_treatments() {
+                    csv.push_str(&format!(",{:.6}", nm.get(gi, ti, ni)));
+                }
+            }
+            csv.push('\n');
+        }
+    }
+    fs::write(out_csv.as_ref(), csv)
+        .map_err(|e| DataError::IoError(format!("{}: {e}", out_csv.as_ref().display())))?;
+
+    if let Some(cfg_path) = out_data_config {
+        let mut media_to_channel = HashMap::new();
+        let mut media_spend_to_channel = HashMap::new();
+        let mut media_cols = Vec::new();
+        let mut spend_cols = Vec::new();
+        for ch in &inp.media_channels {
+            let m_col = format!("{ch}_imp");
+            let s_col = format!("{ch}_spend");
+            media_to_channel.insert(m_col.clone(), ch.clone());
+            media_spend_to_channel.insert(s_col.clone(), ch.clone());
+            media_cols.push(m_col);
+            spend_cols.push(s_col);
+        }
+
+        let mut reach_to_channel = HashMap::new();
+        let mut frequency_to_channel = HashMap::new();
+        let mut rf_spend_to_channel = HashMap::new();
+        let mut reach_cols = Vec::new();
+        let mut freq_cols = Vec::new();
+        let mut rf_spend_cols = Vec::new();
+        for rch in &inp.rf_channels {
+            let rc_col = format!("{rch}_reach");
+            let fr_col = format!("{rch}_freq");
+            let sp_col = format!("{rch}_spend");
+            reach_to_channel.insert(rc_col.clone(), rch.clone());
+            frequency_to_channel.insert(fr_col.clone(), rch.clone());
+            rf_spend_to_channel.insert(sp_col.clone(), rch.clone());
+            reach_cols.push(rc_col);
+            freq_cols.push(fr_col);
+            rf_spend_cols.push(sp_col);
+        }
+
+        let cfg = DataConfigJson {
+            coord_to_columns: CoordToColumnsJson {
+                geo: Some("geo".into()),
+                time: "time".into(),
+                kpi: "kpi".into(),
+                population: Some("population".into()),
+                revenue_per_kpi: None,
+                media: media_cols,
+                media_spend: spend_cols,
+                controls: inp.control_variables.clone(),
+                reach: reach_cols,
+                frequency: freq_cols,
+                rf_spend: rf_spend_cols,
+                organic_media: inp.organic_media_channels.clone(),
+                non_media_treatments: inp.non_media_treatments.clone(),
+            },
+            media_to_channel,
+            media_spend_to_channel,
+            reach_to_channel,
+            frequency_to_channel,
+            rf_spend_to_channel,
+        };
+        let cfg_json = serde_json::to_string_pretty(&cfg)
+            .map_err(|e| DataError::CsvParseError(format!("data_config シリアライズ失敗: {e}")))?;
+        fs::write(cfg_path, cfg_json)
+            .map_err(|e| DataError::IoError(format!("{}: {e}", cfg_path.display())))?;
+    }
+
+    Ok(())
 }

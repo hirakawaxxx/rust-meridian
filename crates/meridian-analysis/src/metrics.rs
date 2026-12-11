@@ -202,7 +202,8 @@ pub fn analyze_posterior(
         }
     }
 
-    // メディア時系列の展開とチャネル別総広告費
+    // メディア時系列の展開とチャネル別総広告費（通常メディア + R&F）
+    let r = input.n_rf_channels();
     let mut media_series = vec![vec![vec![0.0; tm]; g]; m];
     let mut spend_m = vec![0.0; m];
     for mi in 0..m {
@@ -215,7 +216,28 @@ pub fn analyze_posterior(
             }
         }
     }
-    let total_media_spend: f64 = spend_m.iter().sum();
+
+    let mut reach_series = vec![vec![vec![0.0; tm]; g]; r];
+    let mut freq_series = vec![vec![vec![0.0; tm]; g]; r];
+    let mut spend_rf = vec![0.0; r];
+    if let (Some(rc), Some(fr), Some(sp)) =
+        (&scaled.reach_scaled, &input.frequency, &input.rf_spend)
+    {
+        for ri in 0..r {
+            for gi in 0..g {
+                for ti in 0..tm {
+                    reach_series[ri][gi][ti] = rc.get(gi, ti, ri);
+                    freq_series[ri][gi][ti] = fr.get(gi, ti, ri);
+                }
+                for ti in 0..t {
+                    spend_rf[ri] += sp.get(gi, ti, ri);
+                }
+            }
+        }
+    }
+
+    let total_media_spend: f64 = spend_m.iter().sum::<f64>() + spend_rf.iter().sum::<f64>();
+    let total_paid_channels = m + r;
 
     let all_draws: Vec<&ConstrainedParams> = constrained_chains.iter().flatten().collect();
     let n_draws = all_draws.len();
@@ -228,10 +250,10 @@ pub fn analyze_posterior(
         .map_init(
             || (vec![0.0; spec.max_lag + 1], vec![0.0; t], vec![0.0; tm]),
             |(w_buf, ad_buf, hill_buf), params| {
-                let mut inc_v = Vec::with_capacity(m);
-                let mut roi_v = Vec::with_capacity(m);
-                let mut mroi_v = Vec::with_capacity(m);
-                let mut share_v = Vec::with_capacity(m);
+                let mut inc_v = Vec::with_capacity(total_paid_channels);
+                let mut roi_v = Vec::with_capacity(total_paid_channels);
+                let mut mroi_v = Vec::with_capacity(total_paid_channels);
+                let mut share_v = Vec::with_capacity(total_paid_channels);
                 let mut draw_media_share_sum = 0.0;
 
                 for mi in 0..m {
@@ -297,28 +319,69 @@ pub fn analyze_posterior(
                     share_v.push(share);
                     draw_media_share_sum += share;
                 }
+
+                // R&F チャネル集計（frequency 固定・reach 線形スケーリング）
+                for ri in 0..r {
+                    adstock_weights_into(
+                        params.alpha_rf[ri],
+                        spec.max_lag,
+                        spec.adstock_decay_type,
+                        w_buf,
+                    );
+                    let ec = params.ec_rf[ri];
+                    let slope = params.slope_rf[ri];
+                    let mut base_inc = 0.0;
+
+                    for gi in 0..g {
+                        let beta_grf = params.beta_grf[gi * r + ri];
+                        let rc_s = &reach_series[ri][gi];
+                        let fr_s = &freq_series[ri][gi];
+                        for ti in 0..tm {
+                            hill_buf[ti] = rc_s[ti] * hill_value(fr_s[ti], ec, slope);
+                        }
+                        apply_adstock_1d_values_into(hill_buf, t, w_buf, spec.max_lag, ad_buf);
+                        for ti in 0..t {
+                            base_inc += beta_grf * revenue_scale_gt[gi * t + ti] * ad_buf[ti];
+                        }
+                    }
+
+                    let cost = spend_rf[ri];
+                    let roi = if cost > 0.0 { base_inc / cost } else { 0.0 };
+                    let mroi = roi;
+                    let share = if total_observed_outcome.abs() > 0.0 {
+                        base_inc / total_observed_outcome
+                    } else {
+                        0.0
+                    };
+                    inc_v.push(base_inc);
+                    roi_v.push(roi);
+                    mroi_v.push(mroi);
+                    share_v.push(share);
+                    draw_media_share_sum += share;
+                }
+
                 (inc_v, roi_v, mroi_v, share_v, 1.0 - draw_media_share_sum)
             },
         )
         .collect();
 
-    let mut inc_samples = vec![Vec::with_capacity(n_draws); m];
-    let mut roi_samples = vec![Vec::with_capacity(n_draws); m];
-    let mut mroi_samples = vec![Vec::with_capacity(n_draws); m];
-    let mut share_samples = vec![Vec::with_capacity(n_draws); m];
+    let mut inc_samples = vec![Vec::with_capacity(n_draws); total_paid_channels];
+    let mut roi_samples = vec![Vec::with_capacity(n_draws); total_paid_channels];
+    let mut mroi_samples = vec![Vec::with_capacity(n_draws); total_paid_channels];
+    let mut share_samples = vec![Vec::with_capacity(n_draws); total_paid_channels];
     let mut baseline_share_samples = Vec::with_capacity(n_draws);
 
     for (inc_v, roi_v, mroi_v, share_v, base_sh) in per_draw {
-        for mi in 0..m {
-            inc_samples[mi].push(inc_v[mi]);
-            roi_samples[mi].push(roi_v[mi]);
-            mroi_samples[mi].push(mroi_v[mi]);
-            share_samples[mi].push(share_v[mi]);
+        for idx in 0..total_paid_channels {
+            inc_samples[idx].push(inc_v[idx]);
+            roi_samples[idx].push(roi_v[idx]);
+            mroi_samples[idx].push(mroi_v[idx]);
+            share_samples[idx].push(share_v[idx]);
         }
         baseline_share_samples.push(base_sh);
     }
 
-    let mut channels = Vec::with_capacity(m);
+    let mut channels = Vec::with_capacity(total_paid_channels);
     for mi in 0..m {
         let spend_share = if total_media_spend > 0.0 {
             spend_m[mi] / total_media_spend
@@ -333,6 +396,23 @@ pub fn analyze_posterior(
             roi: SummaryStats::from_samples(&roi_samples[mi]),
             mroi: SummaryStats::from_samples(&mroi_samples[mi]),
             contribution_share: SummaryStats::from_samples(&share_samples[mi]),
+        });
+    }
+    for ri in 0..r {
+        let idx = m + ri;
+        let spend_share = if total_media_spend > 0.0 {
+            spend_rf[ri] / total_media_spend
+        } else {
+            0.0
+        };
+        channels.push(ChannelMetrics {
+            channel_name: input.rf_channels[ri].clone(),
+            total_spend: spend_rf[ri],
+            spend_share,
+            incremental_outcome: SummaryStats::from_samples(&inc_samples[idx]),
+            roi: SummaryStats::from_samples(&roi_samples[idx]),
+            mroi: SummaryStats::from_samples(&mroi_samples[idx]),
+            contribution_share: SummaryStats::from_samples(&share_samples[idx]),
         });
     }
 

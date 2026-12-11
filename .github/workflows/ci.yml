@@ -35,6 +35,16 @@ jobs:
       - name: Run release tests
         run: cargo test --workspace --exclude meridian-py --exclude meridian-gpu --release
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build meridian-py and run Python Drop-in tests
+        run: |
+          cargo build -p meridian-py --features extension-module
+          python3 -m unittest python/tests/test_dropin_api.py -v
+
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
