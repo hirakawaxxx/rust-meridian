@@ -4,10 +4,11 @@
 //! 予算最適化・対数事後確率/勾配評価を直接呼び出せるようにする。
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use meridian_analysis::{
-    BudgetScenario, FittedModel, GridConfig, ResponseGrid, analyze_posterior, optimize_budget,
+    AnalysisReport, BudgetScenario, FittedModel, GridConfig, ResponseGrid, analyze_posterior,
+    optimize_budget,
 };
 use meridian_backend::{ConstrainedParams, CpuF64Backend, LogPosteriorBackend};
 use meridian_data::{
@@ -44,6 +45,7 @@ fn parse_data_and_spec(
 pub struct PyFittedModel {
     inner: FittedModel,
     constrained_cache: OnceLock<Vec<Vec<ConstrainedParams>>>,
+    analysis_cache: Mutex<Option<(u64, AnalysisReport)>>,
 }
 
 impl PyFittedModel {
@@ -51,6 +53,7 @@ impl PyFittedModel {
         Self {
             inner,
             constrained_cache: OnceLock::new(),
+            analysis_cache: Mutex::new(None),
         }
     }
 
@@ -61,6 +64,40 @@ impl PyFittedModel {
         let draws = self.inner.constrained_draws().map_err(|e| e.to_string())?;
         let _ = self.constrained_cache.set(draws);
         Ok(self.constrained_cache.get().unwrap().as_slice())
+    }
+
+    fn with_analysis<T>(
+        &self,
+        marginal_step: f64,
+        f: impl FnOnce(&AnalysisReport) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let key = marginal_step.to_bits();
+        {
+            let guard = self
+                .analysis_cache
+                .lock()
+                .map_err(|_| "analysis_cache lock poisoned".to_string())?;
+            if let Some((cached_key, ref report)) = *guard
+                && cached_key == key
+            {
+                return f(report);
+            }
+        }
+        let constrained = self.get_constrained()?;
+        let report = analyze_posterior(
+            &self.inner.input,
+            &self.inner.spec,
+            constrained,
+            self.inner.trace.total_divergences(),
+            None,
+            marginal_step,
+        )
+        .map_err(|e| e.to_string())?;
+        let out = f(&report)?;
+        if let Ok(mut guard) = self.analysis_cache.lock() {
+            *guard = Some((key, report));
+        }
+        Ok(out)
     }
 }
 
@@ -104,17 +141,10 @@ impl PyFittedModel {
     #[pyo3(signature = (marginal_step = 0.01))]
     fn analyze_json(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
         py.detach(|| {
-            let constrained = self.get_constrained().map_err(to_py_err)?;
-            let report = analyze_posterior(
-                &self.inner.input,
-                &self.inner.spec,
-                constrained,
-                self.inner.trace.total_divergences(),
-                None,
-                marginal_step,
-            )
-            .map_err(to_py_err)?;
-            report.to_json().map_err(to_py_err)
+            self.with_analysis(marginal_step, |report| {
+                report.to_json().map_err(|e| e.to_string())
+            })
+            .map_err(to_py_err)
         })
     }
 
@@ -122,17 +152,8 @@ impl PyFittedModel {
     #[pyo3(signature = (marginal_step = 0.01))]
     fn channel_metrics_csv(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
         py.detach(|| {
-            let constrained = self.get_constrained().map_err(to_py_err)?;
-            let report = analyze_posterior(
-                &self.inner.input,
-                &self.inner.spec,
-                constrained,
-                self.inner.trace.total_divergences(),
-                None,
-                marginal_step,
-            )
-            .map_err(to_py_err)?;
-            Ok(report.to_channel_metrics_csv())
+            self.with_analysis(marginal_step, |report| Ok(report.to_channel_metrics_csv()))
+                .map_err(to_py_err)
         })
     }
 

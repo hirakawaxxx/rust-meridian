@@ -11,6 +11,7 @@ pub use transforms::{
     MediaTransformOutput, adstock_weights_and_grad, adstock_weights_and_grad_into,
     adstock_weights_into, apply_adstock_1d, apply_adstock_1d_values_into, hill_and_grads,
     hill_and_grads_fast, hill_value, transform_media_1d, transform_media_1d_into, transform_rf_1d,
+    transform_rf_1d_into,
 };
 
 use serde::{Deserialize, Serialize};

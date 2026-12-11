@@ -2,17 +2,100 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 時間ノット補間行列 `W`（形状 `(T, K)`）。
+/// 各時点の疎な線形補間エントリ（非ゼロ重みは最大 2 個）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct KnotRow {
+    lo: usize,
+    hi: usize,
+    w_lo: f64,
+    w_hi: f64,
+}
+
+/// 時間ノット補間行列 `W`（形状 `(T, K)`、各行最大 2 要素の疎表現）。
 ///
 /// 各時点 `t` の時間切片は `mu_t = sum_k W[t, k] * b_k` で計算される。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "KnotBasisWeights", into = "KnotBasisWeights")]
 pub struct KnotBasis {
     /// 期間数 `T`。
     pub n_times: usize,
     /// ノットの配置時点インデックス（昇順、範囲 `0..T`、長さ `K`）。
     pub knot_positions: Vec<f64>,
-    /// 行優先の補間重み行列（サイズ `T * K`）。
+    /// 各時点 `t` の左右ノット添字と重み（長さ `T`）。
+    rows: Vec<KnotRow>,
+}
+
+// 保存形式は従来の密行列を使い、計算時だけ疎な表現を保持する。
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "KnotBasis")]
+struct KnotBasisWeights {
+    n_times: usize,
+    knot_positions: Vec<f64>,
     weights: Vec<f64>,
+}
+
+impl From<KnotBasis> for KnotBasisWeights {
+    fn from(basis: KnotBasis) -> Self {
+        let k = basis.n_knots();
+        let mut weights = vec![0.0; basis.n_times * k];
+        for (row, r) in weights.chunks_exact_mut(k).zip(&basis.rows) {
+            row[r.lo] = r.w_lo;
+            if r.hi != r.lo {
+                row[r.hi] = r.w_hi;
+            }
+        }
+        Self {
+            n_times: basis.n_times,
+            knot_positions: basis.knot_positions,
+            weights,
+        }
+    }
+}
+
+impl TryFrom<KnotBasisWeights> for KnotBasis {
+    type Error = &'static str;
+
+    fn try_from(saved: KnotBasisWeights) -> Result<Self, Self::Error> {
+        let k = saved.knot_positions.len();
+        if saved.n_times == 0
+            || k == 0
+            || !saved
+                .knot_positions
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            || saved.n_times.checked_mul(k) != Some(saved.weights.len())
+        {
+            return Err("invalid knot basis dimensions or positions");
+        }
+        let mut basis = Self::from_positions(saved.n_times, saved.knot_positions);
+        for (r, row) in basis.rows.iter_mut().zip(saved.weights.chunks_exact(k)) {
+            if row
+                .iter()
+                .enumerate()
+                .any(|(index, &weight)| index != r.lo && index != r.hi && weight != 0.0)
+            {
+                return Err("unexpected nonzero knot weight");
+            }
+            r.w_lo = row[r.lo];
+            if r.hi != r.lo {
+                r.w_hi = row[r.hi];
+            }
+        }
+        Ok(basis)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn knot_basis_keeps_dense_json_format() {
+    let saved = serde_json::json!({
+        "n_times": 3,
+        "knot_positions": [0.0, 2.0],
+        "weights": [1.0, 0.0, 0.5, 0.5, 0.0, 1.0],
+    });
+    let basis: KnotBasis = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(basis.interpolate(&[2.0, 6.0]), vec![2.0, 4.0, 6.0]);
+    assert_eq!(serde_json::to_value(basis).unwrap(), saved);
 }
 
 impl KnotBasis {
@@ -56,19 +139,34 @@ impl KnotBasis {
         }
 
         let k = knot_positions.len();
-        let mut weights = vec![0.0; n_times * k];
+        let mut rows = Vec::with_capacity(n_times);
 
         if k == 1 {
-            for t in 0..n_times {
-                weights[t] = 1.0;
+            for _ in 0..n_times {
+                rows.push(KnotRow {
+                    lo: 0,
+                    hi: 0,
+                    w_lo: 1.0,
+                    w_hi: 0.0,
+                });
             }
         } else {
             for t in 0..n_times {
                 let tf = t as f64;
                 if tf <= knot_positions[0] {
-                    weights[t * k] = 1.0;
+                    rows.push(KnotRow {
+                        lo: 0,
+                        hi: 0,
+                        w_lo: 1.0,
+                        w_hi: 0.0,
+                    });
                 } else if tf >= knot_positions[k - 1] {
-                    weights[t * k + (k - 1)] = 1.0;
+                    rows.push(KnotRow {
+                        lo: k - 1,
+                        hi: k - 1,
+                        w_lo: 1.0,
+                        w_hi: 0.0,
+                    });
                 } else {
                     // knot_positions[lo] <= tf <= knot_positions[lo + 1] となる区間を探す
                     let mut lo = 0;
@@ -79,8 +177,7 @@ impl KnotBasis {
                     let dist = knot_positions[hi] - knot_positions[lo];
                     let w_hi = (tf - knot_positions[lo]) / dist;
                     let w_lo = 1.0 - w_hi;
-                    weights[t * k + lo] = w_lo;
-                    weights[t * k + hi] = w_hi;
+                    rows.push(KnotRow { lo, hi, w_lo, w_hi });
                 }
             }
         }
@@ -88,7 +185,7 @@ impl KnotBasis {
         Self {
             n_times,
             knot_positions,
-            weights,
+            rows,
         }
     }
 
@@ -101,38 +198,50 @@ impl KnotBasis {
     /// 時点 `t`、ノット `k` の線形補間重み `W[t, k]`。
     #[inline]
     pub fn weight(&self, t: usize, k: usize) -> f64 {
-        self.weights[t * self.knot_positions.len() + k]
+        let r = self.rows[t];
+        if r.lo == k {
+            r.w_lo
+        } else if r.hi == k {
+            r.w_hi
+        } else {
+            0.0
+        }
+    }
+
+    /// ノット値 `b`（長さ `K`）から時間切片 `mu`（長さ `T`）を既存バッファへ書き込む（ゼロアロケーション）。
+    #[inline]
+    pub fn interpolate_into(&self, knot_values: &[f64], out: &mut [f64]) {
+        debug_assert_eq!(knot_values.len(), self.n_knots());
+        debug_assert!(out.len() >= self.n_times);
+        for (t, r) in self.rows.iter().enumerate() {
+            out[t] = if r.lo == r.hi {
+                r.w_lo * knot_values[r.lo]
+            } else {
+                r.w_lo * knot_values[r.lo] + r.w_hi * knot_values[r.hi]
+            };
+        }
     }
 
     /// ノット値 `b`（長さ `K`）から時間切片 `mu`（長さ `T`）を計算する。
     pub fn interpolate(&self, knot_values: &[f64]) -> Vec<f64> {
-        let k = self.n_knots();
-        debug_assert_eq!(knot_values.len(), k);
         let mut mu = vec![0.0; self.n_times];
-        for t in 0..self.n_times {
-            let row = &self.weights[t * k..(t + 1) * k];
-            let mut sum = 0.0;
-            for j in 0..k {
-                sum += row[j] * knot_values[j];
-            }
-            mu[t] = sum;
-        }
+        self.interpolate_into(knot_values, &mut mu);
         mu
     }
 
     /// 逆伝播: `dL/dmu`（長さ `T`）から `dL/db`（長さ `K`）を `grad_b` に加算する。
+    #[inline]
     pub fn backprop_add(&self, grad_mu: &[f64], grad_b: &mut [f64]) {
-        let k = self.n_knots();
         debug_assert_eq!(grad_mu.len(), self.n_times);
-        debug_assert_eq!(grad_b.len(), k);
-        for t in 0..self.n_times {
+        debug_assert_eq!(grad_b.len(), self.n_knots());
+        for (t, r) in self.rows.iter().enumerate() {
             let g_t = grad_mu[t];
             if g_t == 0.0 {
                 continue;
             }
-            let row = &self.weights[t * k..(t + 1) * k];
-            for j in 0..k {
-                grad_b[j] += row[j] * g_t;
+            grad_b[r.lo] += r.w_lo * g_t;
+            if r.lo != r.hi {
+                grad_b[r.hi] += r.w_hi * g_t;
             }
         }
     }

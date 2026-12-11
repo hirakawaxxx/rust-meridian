@@ -555,6 +555,9 @@ fn solve_dp_budget(
         if let Some(target_roi) = min_roi {
             // バケットから実際の総支出をバックトラックせず上界予算 (b * bin_width) で判定しつつ、
             // 候補が良ければ厳密な総支出で ROI を確認する
+            if !val.is_finite() || val <= best_val {
+                continue;
+            }
             let approx_spend = (b as f64) * bin_width;
             if approx_spend > 0.0 && val / approx_spend < target_roi * 0.99 {
                 continue;
