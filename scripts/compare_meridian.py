@@ -5,7 +5,7 @@
   # 1) rust_meridian 単体の疎通・ベンチマーク（標準 Python で実行可能）
   python3 scripts/compare_meridian.py
 
-  # 2) 公式 google-meridian が入った環境（例: mmm-studio の uv 環境）で並べて比較
+  # 2) 公式 google-meridian が入った仮想環境で並べて比較
   /path/to/venv/bin/python scripts/compare_meridian.py --with-official
 """
 

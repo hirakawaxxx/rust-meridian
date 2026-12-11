@@ -69,7 +69,7 @@ pub struct ModelDiagnostics {
     pub n_draws_per_chain: usize,
     pub total_divergences: usize,
     pub max_r_hat: f64,
-    /// `max_r_hat` を記録したパラメータ名（`mmm-studio` 診断出力互換）。
+    /// `max_r_hat` を記録したパラメータ名。
     pub max_r_hat_parameter: Option<String>,
     pub min_ess_bulk: f64,
     pub parameters: Vec<ParameterDiagnostics>,
@@ -81,7 +81,7 @@ impl ModelDiagnostics {
         self.max_r_hat.is_finite() && self.max_r_hat <= r_hat_threshold
     }
 
-    /// 収束判定ステータス文字列（`"PASS"` / `"FAIL"`、`mmm-studio` 互換）。
+    /// 収束判定ステータス文字列（`"PASS"` / `"FAIL"`）。
     pub fn status(&self, r_hat_threshold: f64) -> &'static str {
         if self.is_converged(r_hat_threshold) {
             "PASS"

@@ -118,7 +118,7 @@ impl PyFittedModel {
         })
     }
 
-    /// `mmm-studio` 互換の `channel_metrics.csv` 文字列を返す（GIL 解放）。
+    /// `channel_metrics.csv` 文字列（90% 信用区間）を返す（GIL 解放）。
     #[pyo3(signature = (marginal_step = 0.01))]
     fn channel_metrics_csv(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
         py.detach(|| {
@@ -193,7 +193,7 @@ impl PyFittedModel {
     }
 }
 
-/// CSV と `mmm-studio` 互換 `data_config` JSON から並列 NUTS 学習を実行する（GIL 解放）。
+/// CSV と Meridian 互換 `data_config` JSON から並列 NUTS 学習を実行する（GIL 解放）。
 #[pyfunction]
 #[pyo3(signature = (
     csv_path,
@@ -274,7 +274,7 @@ fn eval_logp_and_grad(
     Ok((logp, grad))
 }
 
-/// 合成データ CSV と `mmm-studio` 互換 `data_config.json` を生成し、真の ROI 情報を JSON 文字列で返す。
+/// 合成データ CSV と Meridian 互換 `data_config.json` を生成し、真の ROI 情報を JSON 文字列で返す。
 #[pyfunction]
 #[pyo3(signature = (
     out_csv,

@@ -32,7 +32,7 @@
   <a href="#architecture">Architecture</a> &bull;
   <a href="#quick-start">Quick Start</a> &bull;
   <a href="#feature-coverage">Feature Coverage</a> &bull;
-  <a href="#mmm-studio-compatibility">mmm-studio</a>
+  <a href="#json-config-and-exports">JSON Config &amp; Exports</a>
 </p>
 
 </div>
@@ -59,7 +59,7 @@
     </td>
     <td width="50%">
       <h3>🐍 Python (PyO3) &amp; CLI Ready</h3>
-      Use as a standalone CLI binary (<code>rust-meridian</code>) or import directly from Python (<code>rust_meridian</code>) with full GIL release and <code>mmm-studio</code> schema compatibility.
+      Use as a standalone CLI binary (<code>rust-meridian</code>) or import directly from Python (<code>rust_meridian</code>) with full GIL release and Meridian-compatible JSON/CSV schemas.
     </td>
   </tr>
 </table>
@@ -208,7 +208,7 @@ cargo test --workspace --exclude meridian-py --exclude meridian-gpu --release
 ### 3. End-to-End CLI Workflow
 
 ```bash
-# 1. Generate synthetic CSV + mmm-studio-compatible data_config.json
+# 1. Generate synthetic CSV + Meridian-compatible data_config.json
 cargo run --release --bin rust-meridian -- generate-sample \
   --out-csv /tmp/sample.csv \
   --out-data-config /tmp/data_config.json \
@@ -246,10 +246,10 @@ cargo run --release --bin rust-meridian -- optimize \
 
 ---
 
-<a id="mmm-studio-compatibility"></a>
-## `mmm-studio` Compatibility
+<a id="json-config-and-exports"></a>
+## JSON Config &amp; Exports
 
-- `fit` accepts `mmm-studio` / official Meridian `data_config` JSON (`coord_to_columns`, `media_to_channel`, `media_spend_to_channel`, `reach_to_channel`, `frequency_to_channel`, `rf_spend_to_channel`) and `resolved_config` JSON (`model_spec_kwargs`).
+- `fit` accepts Meridian-compatible `data_config` JSON (`coord_to_columns`, `media_to_channel`, `media_spend_to_channel`, `reach_to_channel`, `frequency_to_channel`, `rf_spend_to_channel`) and `model_spec` JSON (`model_spec_kwargs`, `priors`).
 - `analyze` exports `max_r_hat` / `max_r_hat_parameter` and 90% CI `channel_metrics.csv` (`channel,roi_mean,roi_ci_lo,roi_ci_hi,incremental_outcome_mean,pct_of_contribution_mean`).
 - `FittedModel` JSON serialization allows re-running post-processing (analysis and budget optimization scenarios) without re-fitting.
 

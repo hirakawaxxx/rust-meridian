@@ -1,6 +1,6 @@
 //! `rust-meridian` CLI エントリポイント（`generate-sample` / `fit` / `analyze` / `optimize`）。
 //!
-//! `mmm-studio` の `data_config` JSON および `resolved_config` JSON からの読み込みと、
+//! Meridian 互換の `data_config` JSON および `model_spec` JSON からの読み込みと、
 //! `channel_metrics.csv`・診断 JSON・予算最適化 JSON の出力に対応する。
 
 use std::collections::HashMap;
@@ -35,7 +35,7 @@ enum CliError {
     Runtime(String),
 }
 
-/// `ModelSpec` JSON または `mmm-studio` の `resolved_config` JSON を読み込む。
+/// `ModelSpec` JSON または `model_spec_kwargs` / `priors` 形式 JSON を読み込む。
 fn load_model_spec(path: &Path) -> Result<ModelSpec, CliError> {
     let text =
         fs::read_to_string(path).map_err(|e| CliError::Io(format!("{}: {e}", path.display())))?;
@@ -297,7 +297,7 @@ mod tests {
         let metrics_csv = tmp_dir.join("channel_metrics.csv");
         let opt_json = tmp_dir.join("optimization.json");
 
-        // mmm-studio の resolved_config 形式の spec ファイルを用意
+        // model_spec_kwargs / priors 形式の spec ファイルを用意
         fs::write(
             &spec_path,
             r#"{"model_spec_kwargs": {"max_lag": 4, "knots": 5, "media_effects_dist": "log_normal"}}"#,

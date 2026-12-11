@@ -45,7 +45,7 @@ impl AnalysisReport {
         serde_json::to_string_pretty(self).map_err(|e| AnalysisError::Serialization(e.to_string()))
     }
 
-    /// `mmm-studio` の `channel_metrics.csv` 形式（90% 信用区間）で CSV を生成する。
+    /// `channel_metrics.csv` 形式（90% 信用区間）で CSV を生成する。
     pub fn to_channel_metrics_csv(&self) -> String {
         let mut out = String::from(
             "channel,roi_mean,roi_ci_lo,roi_ci_hi,incremental_outcome_mean,pct_of_contribution_mean\n",

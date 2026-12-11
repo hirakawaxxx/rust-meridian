@@ -1,4 +1,4 @@
-"""E2E tests for mmm-studio compatibility, posterior draw export, and optional xarray/ArviZ output."""
+"""E2E tests for JSON persistence, CSV/DataFrame exports, posterior draws, and optional xarray/ArviZ output."""
 
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ from rust_meridian.data import load
 from rust_meridian.model import model, spec
 
 
-class TestMmmStudioAndInferenceDataCompat(unittest.TestCase):
-    def test_mmm_studio_full_workflow_and_model_reload(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="rust_meridian_studio_") as tmp:
-            csv_path = os.path.join(tmp, "studio_sample.csv")
+class TestSerializationAndExports(unittest.TestCase):
+    def test_full_workflow_exports_and_model_reload(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rust_meridian_export_") as tmp:
+            csv_path = os.path.join(tmp, "sample.csv")
             cfg_path = os.path.join(tmp, "data_config.json")
             model_path = os.path.join(tmp, "fitted_model.json")
 
@@ -69,7 +69,7 @@ class TestMmmStudioAndInferenceDataCompat(unittest.TestCase):
             self.assertEqual(len(posterior["roi_rf"][0][0]), 1)
             self.assertEqual(len(posterior["gamma_n"][0][0]), 1)
 
-            # 2. Verify mmm-studio diagnostics & channel_metrics.csv schema
+            # 2. Verify diagnostics & channel_metrics.csv schema
             an = analyzer.Analyzer(mmm)
             diag = an.diagnostics()
             self.assertIn("max_r_hat", diag)

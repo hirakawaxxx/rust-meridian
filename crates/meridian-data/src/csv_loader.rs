@@ -477,7 +477,7 @@ fn parse_csv_line(line: &str) -> Result<Vec<String>, DataError> {
     Ok(fields)
 }
 
-/// `mmm-studio` / 公式 Meridian 互換の `data_config` JSON 構造。
+/// 公式 Meridian 互換の `data_config` JSON 構造。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataConfigJson {
     pub coord_to_columns: CoordToColumnsJson,
@@ -653,7 +653,7 @@ impl DataConfigJson {
     }
 }
 
-/// `InputData` をロング形式 CSV と `mmm-studio` 互換の `data_config.json` へ書き出す。
+/// `InputData` をロング形式 CSV と Meridian 互換の `data_config.json` へ書き出す。
 pub fn write_input_data_csv_and_config(
     inp: &InputData,
     out_csv: impl AsRef<Path>,

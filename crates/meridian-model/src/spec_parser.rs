@@ -1,11 +1,11 @@
-//! `ModelSpec` JSON および `mmm-studio` の `resolved_config` JSON からのパーサー。
+//! `ModelSpec` JSON および `model_spec_kwargs` / `priors` 形式 JSON からのパーサー。
 
 use serde_json::Value;
 
 use crate::{AdstockDecayType, Distribution, MediaEffectsDist, ModelSpec, PriorParam, PriorType};
 
 impl ModelSpec {
-    /// 直接の `ModelSpec` JSON または `mmm-studio` の `resolved_config` JSON
+    /// 直接の `ModelSpec` JSON または `model_spec_kwargs` / `priors` 形式 JSON
     /// （`{"model_spec_kwargs": {...}, "priors": {...}}`）を解釈して `ModelSpec` を構築する。
     pub fn from_json_str(text: &str) -> Result<Self, String> {
         let val: Value =
