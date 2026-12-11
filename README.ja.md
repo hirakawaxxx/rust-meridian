@@ -9,6 +9,9 @@
 <br/>
 
 <p align="center">
+  <a href="https://pypi.org/project/rust-meridian/">
+    <img src="https://img.shields.io/pypi/v/rust-meridian?color=blue&logo=pypi&logoColor=white" alt="PyPI">
+  </a>
   <a href="https://github.com/hirakawaxxx/rust-meridian/actions/workflows/ci.yml">
     <img src="https://github.com/hirakawaxxx/rust-meridian/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
@@ -149,13 +152,60 @@ flowchart LR
 <a id="クイックスタート"></a>
 ## クイックスタート
 
-### 1. ビルドとテスト（Rust）
+### 1. PyPI からインストール（Rust 環境不要）
+
+Linux（`x86_64` / `aarch64`）・macOS（`arm64` / `x86_64`）・Windows（`x64`）向けのビルド済み `abi3` wheel（Python 3.10+ 対応）を配布しています。
+
+```bash
+# uv で導入
+uv add rust-meridian
+# pandas / xarray / ArviZ 連携込みで導入
+uv add "rust-meridian[all]"
+
+# pip で導入
+pip install rust-meridian
+```
+
+#### Google Meridian Drop-in 互換 API での利用例
+
+```python
+from rust_meridian.data import load
+from rust_meridian.model import model, spec
+from rust_meridian.analysis import analyzer, optimizer
+
+loader = load.CsvDataLoader(
+    csv_path="/tmp/sample.csv",
+    kpi_type="revenue",
+    coord_to_columns=load.CoordToColumns(
+        geo="geo",
+        time="time",
+        kpi="kpi",
+        population="population",
+        controls=["control_0"],
+        media=["channel_0_imp", "channel_1_imp"],
+        media_spend=["channel_0_spend", "channel_1_spend"],
+    ),
+    media_to_channel={"channel_0_imp": "channel_0", "channel_1_imp": "channel_1"},
+    media_spend_to_channel={"channel_0_spend": "channel_0", "channel_1_spend": "channel_1"},
+)
+mmm = model.Meridian(input_data=loader.load(), model_spec=spec.ModelSpec(max_lag=4, knots=6))
+mmm.sample_posterior(n_chains=4, n_adapt=500, n_burnin=0, n_keep=500, seed=42)
+
+summary = analyzer.Analyzer(mmm).summary_metrics()
+opt = optimizer.BudgetOptimizer(mmm).optimize(fixed_budget=True)
+print("Optimal outcome:", opt.optimal_total_outcome)
+```
+
+> [!TIP]
+> 既存の `from meridian...` スクリプトを書き換えずに動かしたい場合は、先頭で `import rust_meridian; rust_meridian.install_as_meridian()` を呼び出してください。
+
+### 2. ソースからのビルドとテスト（Rust）
 
 ```bash
 cargo test --workspace --exclude meridian-py --exclude meridian-gpu --release
 ```
 
-### 2. CLI 利用例（エンドツーエンド）
+### 3. CLI 利用例（エンドツーエンド）
 
 ```bash
 # 1. 合成データ CSV と mmm-studio 互換の data_config.json を生成
@@ -183,29 +233,6 @@ cargo run --release --bin rust-meridian -- optimize \
   --model /tmp/fitted_model.json \
   --step 0.02 \
   --out-json /tmp/optimization.json
-```
-
-### 3. Python バインディング（`rust_meridian`）
-
-```bash
-# PyO3 拡張モジュールをリリースビルド
-cargo build --release -p meridian-py --features extension-module
-```
-
-```python
-import json, rust_meridian
-
-fitted = rust_meridian.fit_csv(
-    "/tmp/sample.csv",
-    open("/tmp/data_config.json").read(),
-    chains=4,
-    warmup=500,
-    draws=500,
-)
-report = json.loads(fitted.analyze_json(0.01))
-opt = json.loads(fitted.optimize_json(step=0.05))
-print("Max R-hat:", report["diagnostics"]["max_r_hat"])
-print("Optimal outcome:", opt["optimal_total_outcome"])
 ```
 
 ---
