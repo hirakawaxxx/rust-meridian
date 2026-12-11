@@ -249,8 +249,9 @@ impl WgpuF32Backend {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
+            ..Default::default()
         }))
-        .ok_or(GpuError::NoAdapter)?;
+        .map_err(|_| GpuError::NoAdapter)?;
 
         let adapter_info = adapter.get_info();
         let info = GpuDeviceInfo {
@@ -259,15 +260,13 @@ impl WgpuF32Backend {
             device_type: format!("{:?}", adapter_info.device_type),
         };
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("meridian-gpu-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("meridian-gpu-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        }))
         .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -471,11 +470,13 @@ impl WgpuF32Backend {
             slice.map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
-            st.device.poll(wgpu::Maintain::Wait);
+            let _ = st.device.poll(wgpu::PollType::wait_indefinitely());
             rx.recv()
                 .map_err(|e| BackendError::NumericalError(e.to_string()))?
                 .map_err(|e| BackendError::NumericalError(e.to_string()))?;
-            let data = slice.get_mapped_range();
+            let data = slice
+                .get_mapped_range()
+                .map_err(|e| BackendError::NumericalError(e.to_string()))?;
             let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
             drop(data);
             buf.unmap();
