@@ -11,6 +11,6 @@ meridian-backend.workspace = true
 meridian-data.workspace = true
 meridian-model.workspace = true
 meridian-sampler.workspace = true
-pollster = "0.4"
+pollster = "1.0"
 thiserror.workspace = true
 wgpu = "24"
