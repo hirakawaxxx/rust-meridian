@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-label="rust-meridian vs official google-meridian benchmark comparison (Dark)">
+  <rect width="1200" height="440" rx="16" fill="#0B1120"/>
+  <rect x="1" y="1" width="1198" height="438" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="19" font-weight="700">
+    GitHub Actions CPU Benchmark — rust-meridian vs Official google-meridian
+  </text>
+  <text x="32" y="60" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
+    AMD EPYC 9V74 (4 logical CPUs) • Linux x86_64 • Isolated subprocess Peak RSS • Commit b7b4be8
+  </text>
+
+  <!-- Legend -->
+  <g transform="translate(868, 28)">
+    <rect x="0" y="0" width="12" height="12" rx="3" fill="#F97316"/>
+    <text x="18" y="10.5" fill="#E2E8F0" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600">rust-meridian</text>
+    <rect x="128" y="0" width="12" height="12" rx="3" fill="#475569"/>
+    <text x="146" y="10.5" fill="#CBD5E1" font-family="-apple-system, sans-serif" font-size="12.5">google-meridian (JAX CPU)</text>
+  </g>
+
+  <!-- Left Panel: Total Wall Time -->
+  <g transform="translate(24, 82)">
+    <rect x="0" y="0" width="564" height="334" rx="12" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+    <text x="20" y="30" fill="#F1F5F9" font-family="-apple-system, sans-serif" font-size="15" font-weight="700">End-to-End Runtime (seconds, lower is better)</text>
+
+    <!-- Row 1: small -->
+    <g transform="translate(20, 54)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">small</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">4×52 (27d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#F97316"/>
+      <text x="141" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">1.34s</text>
+      <rect x="130" y="18" width="8" height="12" rx="3" fill="#475569"/>
+      <text x="145" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">22.06s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">16.5x</text>
+    </g>
+
+    <!-- Row 2: medium -->
+    <g transform="translate(20, 100)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">medium</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">10×104 (51d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#F97316"/>
+      <text x="141" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">8.00s</text>
+      <rect x="130" y="18" width="26" height="12" rx="3" fill="#475569"/>
+      <text x="163" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">82.38s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">10.3x</text>
+    </g>
+
+    <!-- Row 3: large -->
+    <g transform="translate(20, 146)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">large</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×104 (104d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#F97316"/>
+      <text x="141" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">12.57s</text>
+      <rect x="130" y="18" width="42" height="12" rx="3" fill="#475569"/>
+      <text x="179" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">134.22s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">10.7x</text>
+    </g>
+
+    <!-- Row 4: full_3y -->
+    <g transform="translate(20, 192)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">full_3y</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×156 (293d)</text>
+      <rect x="130" y="2" width="33" height="12" rx="3" fill="#F97316"/>
+      <text x="170" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">105.1s</text>
+      <rect x="130" y="18" width="177" height="12" rx="3" fill="#475569"/>
+      <text x="314" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">562.9s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">5.4x</text>
+    </g>
+
+    <!-- Row 5: full_4y -->
+    <g transform="translate(20, 238)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">full_4y</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×208 (303d)</text>
+      <rect x="130" y="2" width="50" height="12" rx="3" fill="#F97316"/>
+      <text x="187" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">157.7s</text>
+      <rect x="130" y="18" width="265" height="12" rx="3" fill="#475569"/>
+      <text x="402" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">841.6s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">5.3x</text>
+    </g>
+
+    <!-- Row 6: official_geo_all -->
+    <g transform="translate(20, 284)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">official_geo</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">40×156 (337d)</text>
+      <rect x="130" y="2" width="32" height="12" rx="3" fill="#F97316"/>
+      <text x="169" y="12" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">100.7s</text>
+      <rect x="130" y="18" width="131" height="12" rx="3" fill="#475569"/>
+      <text x="268" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">416.1s</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#431407" stroke="#EA580C" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#FB923C" font-family="ui-monospace, monospace" font-size="11" font-weight="700">4.1x</text>
+    </g>
+  </g>
+
+  <!-- Right Panel: Peak RSS Memory -->
+  <g transform="translate(612, 82)">
+    <rect x="0" y="0" width="564" height="334" rx="12" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+    <text x="20" y="30" fill="#F1F5F9" font-family="-apple-system, sans-serif" font-size="15" font-weight="700">Peak RSS Memory (MB, lower is better)</text>
+
+    <!-- Row 1: small -->
+    <g transform="translate(20, 54)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">small</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">4×52 (27d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">29.9 MB</text>
+      <rect x="130" y="18" width="151" height="12" rx="3" fill="#475569"/>
+      <text x="288" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">1,538 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">51.5x</text>
+    </g>
+
+    <!-- Row 2: medium -->
+    <g transform="translate(20, 100)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">medium</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">10×104 (51d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">35.5 MB</text>
+      <rect x="130" y="18" width="166" height="12" rx="3" fill="#475569"/>
+      <text x="303" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">1,689 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">47.6x</text>
+    </g>
+
+    <!-- Row 3: large -->
+    <g transform="translate(20, 146)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">large</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×104 (104d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">39.2 MB</text>
+      <rect x="130" y="18" width="188" height="12" rx="3" fill="#475569"/>
+      <text x="325" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">1,909 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">48.8x</text>
+    </g>
+
+    <!-- Row 4: full_3y -->
+    <g transform="translate(20, 192)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">full_3y</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×156 (293d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">40.9 MB</text>
+      <rect x="130" y="18" width="241" height="12" rx="3" fill="#475569"/>
+      <text x="378" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">2,457 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">60.0x</text>
+    </g>
+
+    <!-- Row 5: full_4y -->
+    <g transform="translate(20, 238)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">full_4y</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">25×208 (303d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">42.5 MB</text>
+      <rect x="130" y="18" width="265" height="12" rx="3" fill="#475569"/>
+      <text x="402" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">2,697 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">63.5x</text>
+    </g>
+
+    <!-- Row 6: official_geo_all -->
+    <g transform="translate(20, 284)">
+      <text x="0" y="12" fill="#E2E8F0" font-family="ui-monospace, monospace" font-size="12" font-weight="700">official_geo</text>
+      <text x="0" y="27" fill="#64748B" font-family="ui-monospace, monospace" font-size="10">40×156 (337d)</text>
+      <rect x="130" y="2" width="4" height="12" rx="3" fill="#38BDF8"/>
+      <text x="141" y="12" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">43.1 MB</text>
+      <rect x="130" y="18" width="221" height="12" rx="3" fill="#475569"/>
+      <text x="358" y="28" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">2,246 MB</text>
+      <rect x="464" y="6" width="60" height="22" rx="11" fill="#082F49" stroke="#0284C7" stroke-width="1"/>
+      <text x="494" y="21" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11" font-weight="700">52.1x</text>
+    </g>
+  </g>
+</svg>
