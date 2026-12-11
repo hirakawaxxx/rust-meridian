@@ -108,6 +108,85 @@ class SummaryMetrics:
     def to_dict(self) -> dict[str, Any]:
         return dict(self.raw_report)
 
+    def to_dataframe(self) -> Any:
+        """Return a `pandas.DataFrame` of per-channel posterior summary metrics."""
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "to_dataframe() requires `pandas`. Install with `pip install pandas`."
+            ) from exc
+
+        rows = []
+        for ch in self.raw_report.get("channels", []):
+            rows.append(
+                {
+                    "channel": ch["channel_name"],
+                    "spend": ch["total_spend"],
+                    "spend_share": ch["spend_share"],
+                    "roi_mean": ch["roi"]["mean"],
+                    "roi_ci_lo": ch["roi"]["q05"],
+                    "roi_ci_hi": ch["roi"]["q95"],
+                    "mroi_mean": ch["mroi"]["mean"],
+                    "incremental_outcome_mean": ch["incremental_outcome"]["mean"],
+                    "pct_of_contribution_mean": ch["contribution_share"]["mean"],
+                }
+            )
+        return pd.DataFrame(rows)
+
+    def to_xarray(self) -> Any:
+        """Return an official-Meridian-compatible `xarray.Dataset` with coords `(distribution, channel, metric)`."""
+        try:
+            import numpy as np
+            import xarray as xr
+        except ImportError as exc:
+            raise ImportError(
+                "to_xarray() requires `xarray` and `numpy`. Install with `pip install xarray numpy`."
+            ) from exc
+
+        channels = list(self._posterior.keys())
+        metrics = ["mean", "median", "ci_lo", "ci_hi"]
+
+        def _extract_grid(key: str) -> Any:
+            mat = np.zeros((1, len(channels), len(metrics)), dtype=np.float64)
+            for ci, ch_name in enumerate(channels):
+                raw = self._posterior[ch_name][key]
+                if isinstance(raw, dict):
+                    mat[0, ci, 0] = float(raw.get("mean", 0.0))
+                    mat[0, ci, 1] = float(raw.get("median", raw.get("mean", 0.0)))
+                    mat[0, ci, 2] = float(raw.get("q05", 0.0))
+                    mat[0, ci, 3] = float(raw.get("q95", 0.0))
+                else:
+                    mat[0, ci, :] = float(raw)
+            return mat
+
+        return xr.Dataset(
+            data_vars={
+                "roi": (("distribution", "channel", "metric"), _extract_grid("roi")),
+                "mroi": (("distribution", "channel", "metric"), _extract_grid("mroi")),
+                "incremental_outcome": (
+                    ("distribution", "channel", "metric"),
+                    _extract_grid("incremental_outcome"),
+                ),
+                "pct_of_contribution": (
+                    ("distribution", "channel", "metric"),
+                    _extract_grid("pct_of_contribution"),
+                ),
+                "spend": (
+                    ("channel",),
+                    np.asarray(
+                        [float(self._posterior[ch]["spend"]) for ch in channels],
+                        dtype=np.float64,
+                    ),
+                ),
+            },
+            coords={
+                "distribution": ["posterior"],
+                "channel": channels,
+                "metric": metrics,
+            },
+        )
+
 
 class Analyzer:
     """Drop-in replacement for `meridian.analysis.analyzer.Analyzer`."""
@@ -149,9 +228,14 @@ class Analyzer:
         confidence_level: float = 0.9,
         include_prior: bool = False,
         marginal_step: float = 0.01,
+        return_xarray: bool | None = None,
         **_ignored_kwargs: Any,
-    ) -> SummaryMetrics:
-        """Compute posterior channel summary metrics (ROI, mROI, incremental outcome, share)."""
+    ) -> Any:
+        """Compute posterior channel summary metrics (ROI, mROI, incremental outcome, share).
+
+        Returns an `xarray.Dataset` if `xarray` is installed (unless `return_xarray=False`),
+        or a lightweight `SummaryMetrics` object supporting the same `.sel(...)` interface.
+        """
         if abs(float(confidence_level) - 0.9) > 1e-9:
             raise NotImplementedError(
                 f"rust_meridian currently supports confidence_level=0.9 only (got {confidence_level})."
@@ -166,7 +250,15 @@ class Analyzer:
                 UserWarning,
                 stacklevel=2,
             )
-        return SummaryMetrics(self._get_report(marginal_step=marginal_step))
+        summary = SummaryMetrics(self._get_report(marginal_step=marginal_step))
+        if return_xarray is True:
+            return summary.to_xarray()
+        if return_xarray is None:
+            try:
+                return summary.to_xarray()
+            except ImportError:
+                return summary
+        return summary
 
     def diagnostics(self) -> dict[str, Any]:
         """Return Split R-hat, Bulk ESS, and divergence diagnostics."""
