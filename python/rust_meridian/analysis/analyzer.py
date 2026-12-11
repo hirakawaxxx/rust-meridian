@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from typing import Any
 
 from ..model.model import InferenceDataWrapper, Meridian, ModelContext
@@ -151,7 +152,20 @@ class Analyzer:
         **_ignored_kwargs: Any,
     ) -> SummaryMetrics:
         """Compute posterior channel summary metrics (ROI, mROI, incremental outcome, share)."""
-        _ = (confidence_level, include_prior)
+        if abs(float(confidence_level) - 0.9) > 1e-9:
+            raise NotImplementedError(
+                f"rust_meridian currently supports confidence_level=0.9 only (got {confidence_level})."
+            )
+        if include_prior:
+            raise NotImplementedError(
+                "include_prior=True is not yet supported in summary_metrics()."
+            )
+        if _ignored_kwargs:
+            warnings.warn(
+                f"Unsupported argument(s) ignored in Analyzer.summary_metrics(): {sorted(_ignored_kwargs)}",
+                UserWarning,
+                stacklevel=2,
+            )
         return SummaryMetrics(self._get_report(marginal_step=marginal_step))
 
     def diagnostics(self) -> dict[str, Any]:

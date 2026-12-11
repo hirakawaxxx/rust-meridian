@@ -236,6 +236,27 @@ pub fn diagnose_posterior(
 
     for (ci, ctrl_name) in control_names.iter().enumerate() {
         push_param(format!("gamma[{ctrl_name}]"), &|p| p.gamma_c[ci]);
+        if sample0.tau_g.len() > 1 && ci < sample0.xi_c.len() {
+            push_param(format!("xi_c[{ctrl_name}]"), &|p| p.xi_c[ci]);
+        }
+    }
+
+    for ri in 0..sample0.roi_rf.len() {
+        push_param(format!("roi_rf[{ri}]"), &|p| p.roi_rf[ri]);
+        push_param(format!("alpha_rf[{ri}]"), &|p| p.alpha_rf[ri]);
+        push_param(format!("ec_rf[{ri}]"), &|p| p.ec_rf[ri]);
+    }
+
+    for oi in 0..sample0.beta_om.len() {
+        push_param(format!("beta_om[{oi}]"), &|p| p.beta_om[oi]);
+        push_param(format!("alpha_om[{oi}]"), &|p| p.alpha_om[oi]);
+    }
+
+    for ni in 0..sample0.gamma_n.len() {
+        push_param(format!("gamma_n[{ni}]"), &|p| p.gamma_n[ni]);
+        if sample0.tau_g.len() > 1 && ni < sample0.xi_n.len() {
+            push_param(format!("xi_n[{ni}]"), &|p| p.xi_n[ni]);
+        }
     }
 
     for si in 0..sample0.sigma.len() {

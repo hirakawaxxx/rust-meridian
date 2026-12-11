@@ -6,6 +6,7 @@ builds located in `target/{release,debug}/librust_meridian.{dylib,so,dll}`.
 
 from __future__ import annotations
 
+import atexit
 import importlib
 import importlib.util
 import shutil
@@ -49,6 +50,7 @@ def get_native() -> ModuleType:
 
     suffix = ".pyd" if sys.platform == "win32" else ".so"
     tmp_dir = Path(tempfile.mkdtemp(prefix="rust_meridian_native_"))
+    atexit.register(shutil.rmtree, tmp_dir, ignore_errors=True)
     ext_path = tmp_dir / f"_native{suffix}"
     shutil.copy2(lib_path, ext_path)
 

@@ -258,6 +258,77 @@ impl ResponseGrid {
             });
         }
 
+        // R&F チャネル（frequency 固定・reach 倍率スケーリング）
+        let r = input.n_rf_channels();
+        if let (Some(rc), Some(fr), Some(sp)) =
+            (&scaled.reach_scaled, &input.frequency, &input.rf_spend)
+        {
+            for ri in 0..r {
+                let mut rc_g = vec![vec![0.0; tm]; g];
+                let mut fr_g = vec![vec![0.0; tm]; g];
+                let mut hist_spend = 0.0;
+                for gi in 0..g {
+                    for ti in 0..tm {
+                        rc_g[gi][ti] = rc.get(gi, ti, ri);
+                        fr_g[gi][ti] = fr.get(gi, ti, ri);
+                    }
+                    for ti in start_t..end_t {
+                        hist_spend += sp.get(gi, ti, ri);
+                    }
+                }
+
+                let hist_sum: f64 = all_draws
+                    .par_iter()
+                    .map_init(
+                        || (vec![0.0; spec.max_lag + 1], vec![0.0; t], vec![0.0; tm]),
+                        |(w_buf, ad_buf, hill_buf), params| {
+                            adstock_weights_into(
+                                params.alpha_rf[ri],
+                                spec.max_lag,
+                                spec.adstock_decay_type,
+                                w_buf,
+                            );
+                            let ec = params.ec_rf[ri];
+                            let slope = params.slope_rf[ri];
+                            let mut acc = 0.0;
+                            for gi in 0..g {
+                                let beta_grf = params.beta_grf[gi * r + ri];
+                                for ti in 0..tm {
+                                    hill_buf[ti] =
+                                        rc_g[gi][ti] * hill_value(fr_g[gi][ti], ec, slope);
+                                }
+                                apply_adstock_1d_values_into(
+                                    hill_buf,
+                                    t,
+                                    w_buf,
+                                    spec.max_lag,
+                                    ad_buf,
+                                );
+                                for ti in start_t..end_t {
+                                    acc += beta_grf * revenue_scale_gt[gi * t + ti] * ad_buf[ti];
+                                }
+                            }
+                            acc
+                        },
+                    )
+                    .sum();
+
+                let hist_outcome = hist_sum * inv_n_draws;
+                let spends: Vec<f64> = multipliers.iter().map(|&k| hist_spend * k).collect();
+                let expected_outcomes: Vec<f64> =
+                    multipliers.iter().map(|&k| hist_outcome * k).collect();
+
+                channels.push(ChannelResponseCurve {
+                    channel_name: input.rf_channels[ri].clone(),
+                    historical_spend: hist_spend,
+                    historical_expected_outcome: hist_outcome,
+                    multipliers: multipliers.clone(),
+                    spends,
+                    expected_outcomes,
+                });
+            }
+        }
+
         Ok(Self { config, channels })
     }
 

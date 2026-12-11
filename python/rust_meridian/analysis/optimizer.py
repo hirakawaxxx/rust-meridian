@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from typing import Any
 
 from ..model.model import Meridian
@@ -63,6 +64,12 @@ class BudgetOptimizer:
         **_ignored_kwargs: Any,
     ) -> OptimizationResults:
         """Run dynamic-programming budget optimization over the precomputed response grid."""
+        if _ignored_kwargs:
+            warnings.warn(
+                f"Unsupported argument(s) ignored in BudgetOptimizer.optimize(): {sorted(_ignored_kwargs)}",
+                UserWarning,
+                stacklevel=2,
+            )
         fitted = self._meridian.fitted_model
         if fixed_budget:
             raw_json = fitted.optimize_json(
