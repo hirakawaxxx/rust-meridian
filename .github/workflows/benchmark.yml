@@ -8,9 +8,9 @@ on:
         type: boolean
         default: true
       cases:
-        description: 'Comma-separated cases (small, medium, large, full_3y, full_4y, official_geo_all)'
+        description: 'Comma-separated cases (geo_10_2y, geo_25_2y, full_3y, full_4y, official_geo_all, smoke_1y)'
         type: string
-        default: 'small,medium,large,full_3y,full_4y,official_geo_all'
+        default: 'geo_10_2y,geo_25_2y,full_3y,full_4y,official_geo_all'
       repeats:
         description: 'Number of repetitions per case (median reported)'
         type: string

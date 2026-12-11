@@ -69,7 +69,11 @@
 <a id="ベンチマーク"></a>
 ## ベンチマーク
 
-**GitHub Actions（`ubuntu-latest`、AMD EPYC 9V74、4 logical CPUs、Linux x86_64）** にて、`rust-meridian` と公式 `google-meridian`（JAX CPU）を**独立サブプロセス**で実行し、総実行時間とピークメモリ（Peak RSS）を比較した実測値です（[Run #48644268782](https://github.com/hirakawaxxx/rust-meridian/actions/runs/48644268782)）。
+実務向けの性能比較には2〜4年分の週次データを使います。Google Meridian の目安は、地域別モデルで2年以上、全国を1地域とするモデルで3年以上です。必要な期間は、データの変動や推定するパラメータ数にもよります。[Google Meridian のデータ収集ガイド](https://developers.google.com/meridian/docs/pre-modeling/collect-data#timeframe)
+
+既定のケースは、2年分の `geo_10_2y`（10地域）と `geo_25_2y`（25地域）、3年分の `full_3y`、4年分の `full_4y` です。GitHub Actions は3年分の公式サンプル `official_geo_all` も実行します。1年分の `smoke_1y` は動作確認用で、明示的に指定して実行します。旧名の `small`、`medium`、`large` も引き続き指定できます。
+
+以下の図と表は、旧ケース名を使った過去の計測です。`small` は現在の `smoke_1y` に当たります。計測は GitHub Actions の Linux x86_64（AMD EPYC 9V74、4論理 CPU）で行いました。[計測結果](https://github.com/hirakawaxxx/rust-meridian/actions/runs/48644268782)
 
 <div align="center">
 <picture>
@@ -83,7 +87,7 @@
 > 4 年フル機能モデル（`full_4y`: 25 geo × 208 週、有料 5ch + 統制 2 + R&amp;F 2ch + Organic 1ch + プロモフラグ 2、303 次元）では、公式版が **14 分 2 秒 / 2.70 GB** かかる処理を `rust-meridian` は **2 分 38 秒 / 42.5 MB** で完了します（**速度 5.3 倍、メモリ 1/63.5、発散 0**）。
 
 <details>
-<summary><b>全 6 ケースの詳細テーブルと再現コマンドを表示</b></summary>
+<summary><b>過去の計測結果と現在の実行コマンドを表示</b></summary>
 
 <br/>
 
@@ -100,17 +104,17 @@
 - **`official_geo_all`**: Google Meridian 公式サンプル [`geo_all_channels.csv`](https://raw.githubusercontent.com/google/meridian/refs/heads/main/meridian/data/simulated_data/csv/geo_all_channels.csv)（40 geo × 156 週、有料 5ch + 統制 2 + Organic 1ch + Promo + `revenue_per_conversion`）。
 - **GPU（`wgpu` Metal）ベンチマーク**: [benchmarks/metal_vs_cpu.md](benchmarks/metal_vs_cpu.md) を参照してください。
 
-**再現コマンド（ローカル / GitHub Actions）:**
+現在の実行コマンド
 ```bash
 # ローカル（rust-meridian 単体）
 cargo build --release -p meridian-py --features extension-module
-python3 scripts/compare_meridian.py --suite --cases small,medium,large
+python3 scripts/compare_meridian.py --suite
 
 # ローカル（公式 google-meridian が入った仮想環境で比較）
-/path/to/venv/bin/python scripts/compare_meridian.py --suite --cases small,full_3y,official_geo_all --with-official
+/path/to/venv/bin/python scripts/compare_meridian.py --suite --cases geo_25_2y,full_3y,official_geo_all --with-official
 
 # GitHub Actions（手動実行）
-gh workflow run benchmark.yml -f with_official=true -f cases=small,medium,large,full_3y,full_4y,official_geo_all -f repeats=1
+gh workflow run benchmark.yml
 ```
 
 </details>
