@@ -286,5 +286,5 @@ class Analyzer:
         }
 
     def channel_metrics_csv(self, marginal_step: float = 0.01) -> str:
-        """Return `mmm-studio`-compatible `channel_metrics.csv` text."""
+        """Return `channel_metrics.csv` text (90% credible intervals)."""
         return str(self._fitted_model.channel_metrics_csv(float(marginal_step)))

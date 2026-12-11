@@ -32,7 +32,7 @@
   <a href="#アーキテクチャ">アーキテクチャ</a> &bull;
   <a href="#クイックスタート">クイックスタート</a> &bull;
   <a href="#対応機能">対応機能</a> &bull;
-  <a href="#mmm-studio-互換">mmm-studio 互換</a>
+  <a href="#json-設定とエクスポート">JSON 設定・出力</a>
 </p>
 
 </div>
@@ -59,7 +59,7 @@
     </td>
     <td width="50%">
       <h3>🐍 Python（PyO3）&amp; CLI 両対応</h3>
-      単体 CLI（<code>rust-meridian</code>）としても、GIL 解放済みの Python 拡張（<code>rust_meridian</code>）としても利用でき、<code>mmm-studio</code> の設定スキーマと互換です。
+      単体 CLI（<code>rust-meridian</code>）としても、GIL 解放済みの Python 拡張（<code>rust_meridian</code>）としても利用でき、Meridian 互換の JSON/CSV スキーマに対応しています。
     </td>
   </tr>
 </table>
@@ -208,7 +208,7 @@ cargo test --workspace --exclude meridian-py --exclude meridian-gpu --release
 ### 3. CLI 利用例（エンドツーエンド）
 
 ```bash
-# 1. 合成データ CSV と mmm-studio 互換の data_config.json を生成
+# 1. 合成データ CSV と Meridian 互換の data_config.json を生成
 cargo run --release --bin rust-meridian -- generate-sample \
   --out-csv /tmp/sample.csv \
   --out-data-config /tmp/data_config.json \
@@ -246,10 +246,10 @@ cargo run --release --bin rust-meridian -- optimize \
 
 ---
 
-<a id="mmm-studio-互換"></a>
-## `mmm-studio` 互換ポイント
+<a id="json-設定とエクスポート"></a>
+## JSON 設定・エクスポート仕様
 
-- `fit` は `mmm-studio` / 公式 Meridian の `data_config` JSON（`coord_to_columns`, `media_to_channel`, `media_spend_to_channel`, `reach_to_channel`, `frequency_to_channel`, `rf_spend_to_channel`）および `resolved_config` JSON（`model_spec_kwargs`）をそのまま読み込めます。
+- `fit` は Meridian 互換の `data_config` JSON（`coord_to_columns`, `media_to_channel`, `media_spend_to_channel`, `reach_to_channel`, `frequency_to_channel`, `rf_spend_to_channel`）および `model_spec` JSON（`model_spec_kwargs`, `priors`）をそのまま読み込めます。
 - `analyze` は `max_r_hat` / `max_r_hat_parameter` および 90% 信用区間の `channel_metrics.csv`（`channel,roi_mean,roi_ci_lo,roi_ci_hi,incremental_outcome_mean,pct_of_contribution_mean`）を出力します。
 - `FittedModel` の JSON 保存・復元により、再学習なしで分析や別シナリオの予算最適化を繰り返し実行できます。
 

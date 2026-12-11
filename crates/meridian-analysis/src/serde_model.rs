@@ -13,7 +13,7 @@ use crate::AnalysisError;
 
 /// 学習済みモデルを 1 ファイルで保存・復元するためのコンテナ。
 ///
-/// `mmm-studio` の `FIT_STAGE=postprocess` のように、学習済みトレースを再読み込みして
+/// 学習済みトレースを再読み込みして後処理（分析・予算最適化）だけを再実行できる構造。
 /// 診断・集計・予算最適化のみを再実行する用途に対応する。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FittedModel {
