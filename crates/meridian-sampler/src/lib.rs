@@ -340,6 +340,12 @@ pub fn sample_prior(
         for idx in l.gamma_c.clone() {
             pos[idx] = sample_prior_unconstrained(&mut rng, prior.gamma_c);
         }
+        for idx in l.xi_c.clone() {
+            pos[idx] = sample_prior_unconstrained(&mut rng, prior.xi_c);
+        }
+        for idx in l.z_gc.clone() {
+            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
+        }
         for idx in l.sigma.clone() {
             pos[idx] = sample_prior_unconstrained(&mut rng, prior.sigma);
         }
@@ -407,6 +413,12 @@ pub fn sample_prior(
         }
         for idx in l.gamma_n.clone() {
             pos[idx] = sample_prior_unconstrained(&mut rng, prior.gamma_n);
+        }
+        for idx in l.xi_n.clone() {
+            pos[idx] = sample_prior_unconstrained(&mut rng, prior.xi_n);
+        }
+        for idx in l.z_gn.clone() {
+            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
         }
         positions.push(pos);
     }

@@ -107,10 +107,10 @@ mod tests {
             &backend,
             SampleConfig {
                 n_chains: 4,
-                n_warmup: 250,
-                n_draws: 250,
+                n_warmup: 400,
+                n_draws: 300,
                 max_tree_depth: 10,
-                target_accept_prob: 0.85,
+                target_accept_prob: 0.9,
                 seed: 11,
             },
         )

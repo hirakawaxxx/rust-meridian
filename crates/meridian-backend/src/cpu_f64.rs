@@ -27,6 +27,8 @@ pub struct ParamLayout {
     pub tau_g_excl_baseline: Range<usize>,
     pub knot_values: Range<usize>,
     pub gamma_c: Range<usize>,
+    pub xi_c: Range<usize>,
+    pub z_gc: Range<usize>,
     pub sigma: Range<usize>,
     pub roi_m: Range<usize>,
     pub eta_m: Range<usize>,
@@ -50,6 +52,8 @@ pub struct ParamLayout {
     pub z_gom: Range<usize>,
     // 非メディア施策
     pub gamma_n: Range<usize>,
+    pub xi_n: Range<usize>,
+    pub z_gn: Range<usize>,
     pub total_dim: usize,
 }
 
@@ -77,6 +81,8 @@ impl ParamLayout {
         let tau_g_excl_baseline = alloc(n_geos.saturating_sub(1));
         let knot_values = alloc(n_knots);
         let gamma_c = alloc(n_controls);
+        let xi_c = alloc(if has_geo { n_controls } else { 0 });
+        let z_gc = alloc(if has_geo { n_geos * n_controls } else { 0 });
         let sigma = alloc(if spec.unique_sigma_for_each_geo {
             n_geos
         } else {
@@ -112,6 +118,8 @@ impl ParamLayout {
 
         // 非メディア施策
         let gamma_n = alloc(n_non_media);
+        let xi_n = alloc(if has_geo { n_non_media } else { 0 });
+        let z_gn = alloc(if has_geo { n_geos * n_non_media } else { 0 });
 
         Self {
             n_geos,
@@ -125,6 +133,8 @@ impl ParamLayout {
             tau_g_excl_baseline,
             knot_values,
             gamma_c,
+            xi_c,
+            z_gc,
             sigma,
             roi_m,
             eta_m,
@@ -145,6 +155,8 @@ impl ParamLayout {
             slope_om,
             z_gom,
             gamma_n,
+            xi_n,
+            z_gn,
             total_dim: cursor,
         }
     }
@@ -157,8 +169,14 @@ pub struct ConstrainedParams {
     pub tau_g: Vec<f64>,
     /// 時間ノット値（長さ `K`）。
     pub knot_values: Vec<f64>,
-    /// 統制変数係数（長さ `C`）。
+    /// 統制変数係数（階層平均、長さ `C`）。
     pub gamma_c: Vec<f64>,
+    /// 統制変数の地域間標準偏差 `xi_c`（長さ `C`、単一地域時は 0.0）。
+    #[serde(default)]
+    pub xi_c: Vec<f64>,
+    /// 地域×統制変数係数 `gamma_gc`（行優先 `G × C`）。
+    #[serde(default)]
+    pub gamma_gc: Vec<f64>,
     /// 残差標準偏差（長さ `1` または `G`）。
     pub sigma: Vec<f64>,
     /// チャネル別 ROI（長さ `M`）。
@@ -214,9 +232,15 @@ pub struct ConstrainedParams {
     /// オーガニック媒体地域別係数 `beta_{g,o}`（行優先 `G * O`）。
     #[serde(default)]
     pub beta_gom: Vec<f64>,
-    /// 非メディア施策係数 `gamma_n`（長さ `N`）。
+    /// 非メディア施策係数（階層平均 `gamma_n`、長さ `N`）。
     #[serde(default)]
     pub gamma_n: Vec<f64>,
+    /// 非メディア施策の地域間標準偏差 `xi_n`（長さ `N`、単一地域時は 0.0）。
+    #[serde(default)]
+    pub xi_n: Vec<f64>,
+    /// 地域×非メディア施策係数 `gamma_gn`（行優先 `G × N`）。
+    #[serde(default)]
+    pub gamma_gn: Vec<f64>,
 }
 
 /// CPU `f64` による解析勾配ベースの対数事後確率バックエンド。
@@ -414,9 +438,11 @@ impl CpuF64Backend {
         let l = &self.layout;
         let g = l.n_geos;
         let t = l.n_times;
+        let c = l.n_controls;
         let m = l.n_media;
         let r = l.n_rf;
         let o = l.n_organic;
+        let n = l.n_non_media;
         let prior = &self.spec.prior;
 
         let mut tau_g = vec![0.0; g];
@@ -438,6 +464,24 @@ impl CpuF64Backend {
             .iter()
             .map(|&u| eval_prior_unconstrained(u, prior.gamma_c).value)
             .collect();
+        let xi_c: Vec<f64> = if g > 1 {
+            position[l.xi_c.clone()]
+                .iter()
+                .map(|&u| eval_prior_unconstrained(u, prior.xi_c).value)
+                .collect()
+        } else {
+            vec![0.0; c]
+        };
+        let mut gamma_gc = vec![0.0; g * c];
+        for gi in 0..g {
+            for ci in 0..c {
+                gamma_gc[gi * c + ci] = if g > 1 {
+                    gamma_c[ci] + xi_c[ci] * position[l.z_gc.start + gi * c + ci]
+                } else {
+                    gamma_c[ci]
+                };
+            }
+        }
         let sigma: Vec<f64> = position[l.sigma.clone()]
             .iter()
             .map(|&u| eval_prior_unconstrained(u, prior.sigma).value)
@@ -677,11 +721,31 @@ impl CpuF64Backend {
             .iter()
             .map(|&u| eval_prior_unconstrained(u, prior.gamma_n).value)
             .collect();
+        let xi_n: Vec<f64> = if g > 1 {
+            position[l.xi_n.clone()]
+                .iter()
+                .map(|&u| eval_prior_unconstrained(u, prior.xi_n).value)
+                .collect()
+        } else {
+            vec![0.0; n]
+        };
+        let mut gamma_gn = vec![0.0; g * n];
+        for gi in 0..g {
+            for ni in 0..n {
+                gamma_gn[gi * n + ni] = if g > 1 {
+                    gamma_n[ni] + xi_n[ni] * position[l.z_gn.start + gi * n + ni]
+                } else {
+                    gamma_n[ni]
+                };
+            }
+        }
 
         Ok(ConstrainedParams {
             tau_g,
             knot_values,
             gamma_c,
+            xi_c,
+            gamma_gc,
             sigma,
             roi_m,
             eta_m,
@@ -704,6 +768,8 @@ impl CpuF64Backend {
             slope_om,
             beta_gom,
             gamma_n,
+            xi_n,
+            gamma_gn,
         })
     }
 }
@@ -837,6 +903,8 @@ impl LogPosteriorBackend for CpuF64Backend {
 
         let mut gamma_c = vec![0.0; c];
         let mut gamma_dx = vec![0.0; c];
+        let mut xi_c = vec![0.0; c];
+        let mut xi_c_dx = vec![0.0; c];
         for ci in 0..c {
             let p_idx = l.gamma_c.start + ci;
             let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_c);
@@ -844,10 +912,38 @@ impl LogPosteriorBackend for CpuF64Backend {
             gamma_dx[ci] = ev.dx_du;
             logp += ev.logp_plus_logjac;
             grad[p_idx] += ev.d_logp_du;
+
+            if g > 1 {
+                let x_idx = l.xi_c.start + ci;
+                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_c);
+                xi_c[ci] = ev_x.value;
+                xi_c_dx[ci] = ev_x.dx_du;
+                logp += ev_x.logp_plus_logjac;
+                grad[x_idx] += ev_x.d_logp_du;
+            }
+        }
+        let mut gamma_gc = vec![0.0; g * c];
+        if c > 0 {
+            for gi in 0..g {
+                for ci in 0..c {
+                    if g > 1 {
+                        let z_idx = l.z_gc.start + gi * c + ci;
+                        let z = position[z_idx];
+                        let ev_z = eval_prior_unconstrained(z, std_normal);
+                        logp += ev_z.logp_plus_logjac;
+                        grad[z_idx] += ev_z.d_logp_du;
+                        gamma_gc[gi * c + ci] = gamma_c[ci] + xi_c[ci] * z;
+                    } else {
+                        gamma_gc[gi * c + ci] = gamma_c[ci];
+                    }
+                }
+            }
         }
 
         let mut gamma_n = vec![0.0; n];
         let mut gamma_n_dx = vec![0.0; n];
+        let mut xi_n = vec![0.0; n];
+        let mut xi_n_dx = vec![0.0; n];
         for ni in 0..n {
             let p_idx = l.gamma_n.start + ni;
             let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_n);
@@ -855,6 +951,32 @@ impl LogPosteriorBackend for CpuF64Backend {
             gamma_n_dx[ni] = ev.dx_du;
             logp += ev.logp_plus_logjac;
             grad[p_idx] += ev.d_logp_du;
+
+            if g > 1 {
+                let x_idx = l.xi_n.start + ni;
+                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_n);
+                xi_n[ni] = ev_x.value;
+                xi_n_dx[ni] = ev_x.dx_du;
+                logp += ev_x.logp_plus_logjac;
+                grad[x_idx] += ev_x.d_logp_du;
+            }
+        }
+        let mut gamma_gn = vec![0.0; g * n];
+        if n > 0 {
+            for gi in 0..g {
+                for ni in 0..n {
+                    if g > 1 {
+                        let z_idx = l.z_gn.start + gi * n + ni;
+                        let z = position[z_idx];
+                        let ev_z = eval_prior_unconstrained(z, std_normal);
+                        logp += ev_z.logp_plus_logjac;
+                        grad[z_idx] += ev_z.d_logp_du;
+                        gamma_gn[gi * n + ni] = gamma_n[ni] + xi_n[ni] * z;
+                    } else {
+                        gamma_gn[gi * n + ni] = gamma_n[ni];
+                    }
+                }
+            }
         }
 
         let sigma_len = l.sigma.len();
@@ -1067,14 +1189,16 @@ impl LogPosteriorBackend for CpuF64Backend {
                 let mut val = tau_g[gi] + mu_t[ti];
                 if c > 0 {
                     let base = idx * c;
+                    let gc_base = gi * c;
                     for ci in 0..c {
-                        val += gamma_c[ci] * self.controls_scaled[base + ci];
+                        val += gamma_gc[gc_base + ci] * self.controls_scaled[base + ci];
                     }
                 }
                 if n > 0 {
                     let base = idx * n;
+                    let gn_base = gi * n;
                     for ni in 0..n {
-                        val += gamma_n[ni] * self.non_media_scaled[base + ni];
+                        val += gamma_gn[gn_base + ni] * self.non_media_scaled[base + ni];
                     }
                 }
                 mu_gt[idx] = val;
@@ -1357,9 +1481,13 @@ impl LogPosteriorBackend for CpuF64Backend {
 
         let mut grad_mu_t = vec![0.0; t];
         let mut grad_gamma = vec![0.0; c];
+        let mut grad_xi_c = vec![0.0; c];
         let mut grad_gamma_n = vec![0.0; n];
+        let mut grad_xi_n = vec![0.0; n];
         for gi in 0..g {
             let mut sum_tau = 0.0;
+            let mut sum_gc = vec![0.0; c];
+            let mut sum_gn = vec![0.0; n];
             for ti in 0..t {
                 let idx = gi * t + ti;
                 let g_gt = grad_mu_gt[idx];
@@ -1368,18 +1496,34 @@ impl LogPosteriorBackend for CpuF64Backend {
                 if c > 0 {
                     let base = idx * c;
                     for ci in 0..c {
-                        grad_gamma[ci] += g_gt * self.controls_scaled[base + ci];
+                        sum_gc[ci] += g_gt * self.controls_scaled[base + ci];
                     }
                 }
                 if n > 0 {
                     let base = idx * n;
                     for ni in 0..n {
-                        grad_gamma_n[ni] += g_gt * self.non_media_scaled[base + ni];
+                        sum_gn[ni] += g_gt * self.non_media_scaled[base + ni];
                     }
                 }
             }
             if let Some(p_idx) = tau_pos_map[gi] {
                 grad[p_idx] += sum_tau * tau_dx[gi];
+            }
+            for ci in 0..c {
+                grad_gamma[ci] += sum_gc[ci];
+                if g > 1 {
+                    let z_idx = l.z_gc.start + gi * c + ci;
+                    grad_xi_c[ci] += sum_gc[ci] * position[z_idx];
+                    grad[z_idx] += sum_gc[ci] * xi_c[ci];
+                }
+            }
+            for ni in 0..n {
+                grad_gamma_n[ni] += sum_gn[ni];
+                if g > 1 {
+                    let z_idx = l.z_gn.start + gi * n + ni;
+                    grad_xi_n[ni] += sum_gn[ni] * position[z_idx];
+                    grad[z_idx] += sum_gn[ni] * xi_n[ni];
+                }
             }
         }
 
@@ -1390,9 +1534,15 @@ impl LogPosteriorBackend for CpuF64Backend {
         }
         for ci in 0..c {
             grad[l.gamma_c.start + ci] += grad_gamma[ci] * gamma_dx[ci];
+            if g > 1 {
+                grad[l.xi_c.start + ci] += grad_xi_c[ci] * xi_c_dx[ci];
+            }
         }
         for ni in 0..n {
             grad[l.gamma_n.start + ni] += grad_gamma_n[ni] * gamma_n_dx[ni];
+            if g > 1 {
+                grad[l.xi_n.start + ni] += grad_xi_n[ni] * xi_n_dx[ni];
+            }
         }
 
         // 通常メディア逆伝播

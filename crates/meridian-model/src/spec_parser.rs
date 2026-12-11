@@ -74,6 +74,7 @@ impl ModelSpec {
                     "tau_g_excl_baseline" => spec.prior.tau_g_excl_baseline = parsed.at(0),
                     "knot_values" => spec.prior.knot_values = parsed.at(0),
                     "gamma_c" => spec.prior.gamma_c = parsed.at(0),
+                    "xi_c" => spec.prior.xi_c = parsed.at(0),
                     "sigma" => spec.prior.sigma = parsed.at(0),
                     "roi_m" => spec.prior.roi_m = parsed,
                     "beta_m" => spec.prior.beta_m = parsed,
@@ -93,6 +94,7 @@ impl ModelSpec {
                     "ec_om" => spec.prior.ec_om = parsed,
                     "slope_om" => spec.prior.slope_om = parsed,
                     "gamma_n" => spec.prior.gamma_n = parsed.at(0),
+                    "xi_n" => spec.prior.xi_n = parsed.at(0),
                     other => return Err(format!("未対応の prior パラメータ名: {other}")),
                 }
             }
