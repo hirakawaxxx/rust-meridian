@@ -44,6 +44,41 @@ class OptimizationResults:
     def to_dict(self) -> dict[str, Any]:
         return dict(self.raw)
 
+    def to_dataframe(self) -> Any:
+        """Return a `pandas.DataFrame` of optimal channel spend and outcome allocations."""
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "to_dataframe() requires `pandas`. Install with `pip install pandas`."
+            ) from exc
+
+        return pd.DataFrame(self.raw.get("allocations", []))
+
+    def to_xarray(self) -> Any:
+        """Return an official-Meridian-compatible `xarray.Dataset` of optimized allocations."""
+        try:
+            import numpy as np
+            import xarray as xr
+        except ImportError as exc:
+            raise ImportError(
+                "to_xarray() requires `xarray` and `numpy`. Install with `pip install xarray numpy`."
+            ) from exc
+
+        allocs = self.raw.get("allocations", [])
+        channels = [a["channel_name"] for a in allocs]
+        inc = np.asarray([[float(a["optimal_expected_outcome"])] for a in allocs], dtype=np.float64)
+        spend = np.asarray([float(a["optimal_spend"]) for a in allocs], dtype=np.float64)
+        roi = np.asarray([[float(a["optimal_roi"])] for a in allocs], dtype=np.float64)
+        return xr.Dataset(
+            data_vars={
+                "incremental_outcome": (("channel", "metric"), inc),
+                "roi": (("channel", "metric"), roi),
+                "spend": (("channel",), spend),
+            },
+            coords={"channel": channels, "metric": ["mean"]},
+        )
+
 
 class BudgetOptimizer:
     """Drop-in replacement for `meridian.analysis.optimizer.BudgetOptimizer`."""

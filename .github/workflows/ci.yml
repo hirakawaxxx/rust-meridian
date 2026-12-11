@@ -43,7 +43,7 @@ jobs:
       - name: Build meridian-py and run Python Drop-in tests
         run: |
           cargo build -p meridian-py --features extension-module
-          python3 -m unittest python/tests/test_dropin_api.py -v
+          python3 -m unittest discover -s python/tests -v
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit

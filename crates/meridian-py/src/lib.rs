@@ -83,6 +83,23 @@ impl PyFittedModel {
         self.inner.trace.total_divergences()
     }
 
+    /// 制約空間の事後サンプル（`chains x draws`）と座標名を JSON 文字列として返す（ArviZ / xarray 連携用、GIL 解放）。
+    fn posterior_draws_json(&self, py: Python<'_>) -> PyResult<String> {
+        py.detach(|| {
+            let constrained = self.get_constrained().map_err(to_py_err)?;
+            let payload = serde_json::json!({
+                "geos": self.inner.input.geos,
+                "media_channels": self.inner.input.media_channels,
+                "control_variables": self.inner.input.control_variables,
+                "rf_channels": self.inner.input.rf_channels,
+                "organic_media_channels": self.inner.input.organic_media_channels,
+                "non_media_treatments": self.inner.input.non_media_treatments,
+                "chains": constrained,
+            });
+            serde_json::to_string(&payload).map_err(to_py_err)
+        })
+    }
+
     /// 収束診断・ROI/mROI/貢献度の分析レポートを JSON 文字列として返す（GIL 解放）。
     #[pyo3(signature = (marginal_step = 0.01))]
     fn analyze_json(&self, py: Python<'_>, marginal_step: f64) -> PyResult<String> {
