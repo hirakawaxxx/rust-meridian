@@ -144,32 +144,29 @@ pub fn compute_split_rhat_and_ess(chains: &[Vec<f64>]) -> (f64, f64) {
     let var_hat_plus = ((n - 1.0) / n) * w + (1.0 / n) * b;
     let r_hat = (var_hat_plus / w).sqrt();
 
-    // ESS（Geyer の初期正数列・単調クリップ付き）
+    // ESS（Geyer の初期正数列・単調クリップ付き：2 ラグずつ計算し最初の非正ペアで早期終了）
     let max_lag = half.saturating_sub(1);
-    let mut rho = Vec::with_capacity(max_lag + 1);
-    rho.push(1.0);
-
-    for lag in 1..=max_lag {
+    let compute_rho = |lag: usize| -> f64 {
+        if lag == 0 {
+            return 1.0;
+        }
         let mut mean_acov = 0.0;
         for (sc, &cm) in split_chains.iter().zip(means.iter()) {
             let mut sum = 0.0;
             for i in 0..(half - lag) {
                 sum += (sc[i] - cm) * (sc[i + lag] - cm);
             }
-            // 標準的なバイアス付き自己共分散推定量（1/n 除算）
             mean_acov += sum / n;
         }
         mean_acov /= m;
-        let r_k = 1.0 - (w - mean_acov) / var_hat_plus;
-        rho.push(r_k);
-    }
+        1.0 - (w - mean_acov) / var_hat_plus
+    };
 
-    // 隣接ペア P_t = rho[2t] + rho[2t+1] を正かつ単調非増加の範囲で加算
     let mut p_sum = 0.0;
     let mut prev_pair = f64::INFINITY;
     let mut t = 0usize;
-    while 2 * t + 1 < rho.len() {
-        let pair = rho[2 * t] + rho[2 * t + 1];
+    while 2 * t < max_lag {
+        let pair = compute_rho(2 * t) + compute_rho(2 * t + 1);
         if pair <= 0.0 {
             break;
         }

@@ -223,7 +223,7 @@ pub fn sample_posterior<B: LogPosteriorBackend>(
                 if progress.diverging {
                     n_divergences += 1;
                 }
-                draws.push(draw.to_vec());
+                draws.push(draw.into_vec());
             }
 
             Ok(ChainTrace {

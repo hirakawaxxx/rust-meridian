@@ -141,15 +141,40 @@ pub fn apply_adstock_1d_values_into(
     debug_assert!(tm >= n_times);
     debug_assert!(out.len() >= n_times);
     let lag_offset = tm - n_times;
+    let t_full = max_lag.saturating_sub(lag_offset).min(n_times);
 
-    for (t, dst) in out.iter_mut().enumerate().take(n_times) {
+    for t in 0..t_full {
         let src_t = lag_offset + t;
         let max_s = max_lag.min(src_t);
         let mut acc = 0.0;
         for (s, &w) in weights.iter().enumerate().take(max_s + 1) {
             acc += w * x[src_t - s];
         }
-        *dst = acc;
+        out[t] = acc;
+    }
+
+    let mut t = t_full;
+    while t + 4 <= n_times {
+        let src0 = lag_offset + t;
+        let mut acc = [0.0f64; 4];
+        for (s, &w) in weights.iter().enumerate().take(max_lag + 1) {
+            let xs = &x[src0 - s..src0 - s + 4];
+            for k in 0..4 {
+                acc[k] += w * xs[k];
+            }
+        }
+        out[t..t + 4].copy_from_slice(&acc);
+        t += 4;
+    }
+
+    while t < n_times {
+        let src_t = lag_offset + t;
+        let mut acc = 0.0;
+        for (s, &w) in weights.iter().enumerate().take(max_lag + 1) {
+            acc += w * x[src_t - s];
+        }
+        out[t] = acc;
+        t += 1;
     }
 }
 
@@ -282,9 +307,10 @@ pub fn transform_media_1d_into(
 ) {
     let tm = x.len();
     let lag_offset = tm - n_times;
+    let t_full = max_lag.saturating_sub(lag_offset).min(n_times);
 
     if !hill_before_adstock {
-        for t in 0..n_times {
+        for t in 0..t_full {
             let src_t = lag_offset + t;
             let max_s = max_lag.min(src_t);
             let mut acc = 0.0;
@@ -303,6 +329,54 @@ pub fn transform_media_1d_into(
                 out_dsl[t] = dh_dslope;
             }
         }
+
+        let mut t = t_full;
+        while t + 4 <= n_times {
+            let src0 = lag_offset + t;
+            let mut acc = [0.0f64; 4];
+            let mut dacc = [0.0f64; 4];
+            for s in 0..=max_lag {
+                let ws = w[s];
+                let dws = dw[s];
+                let xs = &x[src0 - s..src0 - s + 4];
+                for k in 0..4 {
+                    let xv = xs[k];
+                    acc[k] += ws * xv;
+                    dacc[k] += dws * xv;
+                }
+            }
+            for k in 0..4 {
+                let (h, dh_dq, dh_dec, dh_dslope) =
+                    hill_and_grads_fast(acc[k], ec, slope, need_slope_grad);
+                out_val[t + k] = h;
+                out_da[t + k] = dh_dq * dacc[k];
+                out_dec[t + k] = dh_dec;
+                if need_slope_grad {
+                    out_dsl[t + k] = dh_dslope;
+                }
+            }
+            t += 4;
+        }
+
+        while t < n_times {
+            let src_t = lag_offset + t;
+            let mut acc = 0.0;
+            let mut dacc = 0.0;
+            for s in 0..=max_lag {
+                let xv = x[src_t - s];
+                acc += w[s] * xv;
+                dacc += dw[s] * xv;
+            }
+            let (h, dh_dq, dh_dec, dh_dslope) =
+                hill_and_grads_fast(acc, ec, slope, need_slope_grad);
+            out_val[t] = h;
+            out_da[t] = dh_dq * dacc;
+            out_dec[t] = dh_dec;
+            if need_slope_grad {
+                out_dsl[t] = dh_dslope;
+            }
+            t += 1;
+        }
     } else {
         for t in 0..tm {
             let (h, _dh_dq, dh_dec, dh_dslope) =
@@ -313,30 +387,196 @@ pub fn transform_media_1d_into(
                 scratch_dsl[t] = dh_dslope;
             }
         }
-        for t in 0..n_times {
-            let src_t = lag_offset + t;
-            let max_s = max_lag.min(src_t);
-            let mut acc_v = 0.0;
-            let mut acc_a = 0.0;
-            let mut acc_ec = 0.0;
-            let mut acc_sl = 0.0;
-            for s in 0..=max_s {
-                let idx = src_t - s;
-                acc_v += w[s] * scratch_h[idx];
-                acc_a += dw[s] * scratch_h[idx];
-                acc_ec += w[s] * scratch_dec[idx];
-                if need_slope_grad {
-                    acc_sl += w[s] * scratch_dsl[idx];
-                }
-            }
-            out_val[t] = acc_v;
-            out_da[t] = acc_a;
-            out_dec[t] = acc_ec;
+        adstock_series_and_grads_into(
+            scratch_h,
+            scratch_dec,
+            scratch_dsl,
+            n_times,
+            lag_offset,
+            t_full,
+            w,
+            dw,
+            max_lag,
+            need_slope_grad,
+            out_val,
+            out_da,
+            out_dec,
+            out_dsl,
+        );
+    }
+}
+
+/// 既にヒル変換（または `reach * Hill(freq)`）済みの時系列 `v, dv_dec, dv_dsl`（長さ `T_m`）に対して
+/// アドストック畳み込みと `alpha` 微分を 4-wide 時間ブロックで適用する内部ヘルパ。
+#[allow(clippy::too_many_arguments)]
+fn adstock_series_and_grads_into(
+    v: &[f64],
+    dv_dec: &[f64],
+    dv_dsl: &[f64],
+    n_times: usize,
+    lag_offset: usize,
+    t_full: usize,
+    w: &[f64],
+    dw: &[f64],
+    max_lag: usize,
+    need_slope_grad: bool,
+    out_val: &mut [f64],
+    out_da: &mut [f64],
+    out_dec: &mut [f64],
+    out_dsl: &mut [f64],
+) {
+    for t in 0..t_full {
+        let src_t = lag_offset + t;
+        let max_s = max_lag.min(src_t);
+        let mut acc_v = 0.0;
+        let mut acc_a = 0.0;
+        let mut acc_ec = 0.0;
+        let mut acc_sl = 0.0;
+        for s in 0..=max_s {
+            let idx = src_t - s;
+            let ws = w[s];
+            let hv = v[idx];
+            acc_v += ws * hv;
+            acc_a += dw[s] * hv;
+            acc_ec += ws * dv_dec[idx];
             if need_slope_grad {
-                out_dsl[t] = acc_sl;
+                acc_sl += ws * dv_dsl[idx];
             }
         }
+        out_val[t] = acc_v;
+        out_da[t] = acc_a;
+        out_dec[t] = acc_ec;
+        if need_slope_grad {
+            out_dsl[t] = acc_sl;
+        }
     }
+
+    let mut t = t_full;
+    while t + 4 <= n_times {
+        let src0 = lag_offset + t;
+        let mut acc_v = [0.0f64; 4];
+        let mut acc_a = [0.0f64; 4];
+        let mut acc_ec = [0.0f64; 4];
+        let mut acc_sl = [0.0f64; 4];
+        for s in 0..=max_lag {
+            let ws = w[s];
+            let dws = dw[s];
+            let base = src0 - s;
+            let vs = &v[base..base + 4];
+            let ecs = &dv_dec[base..base + 4];
+            for k in 0..4 {
+                let hv = vs[k];
+                acc_v[k] += ws * hv;
+                acc_a[k] += dws * hv;
+                acc_ec[k] += ws * ecs[k];
+            }
+            if need_slope_grad {
+                let sls = &dv_dsl[base..base + 4];
+                for k in 0..4 {
+                    acc_sl[k] += ws * sls[k];
+                }
+            }
+        }
+        out_val[t..t + 4].copy_from_slice(&acc_v);
+        out_da[t..t + 4].copy_from_slice(&acc_a);
+        out_dec[t..t + 4].copy_from_slice(&acc_ec);
+        if need_slope_grad {
+            out_dsl[t..t + 4].copy_from_slice(&acc_sl);
+        }
+        t += 4;
+    }
+
+    while t < n_times {
+        let src_t = lag_offset + t;
+        let mut acc_v = 0.0;
+        let mut acc_a = 0.0;
+        let mut acc_ec = 0.0;
+        let mut acc_sl = 0.0;
+        for s in 0..=max_lag {
+            let idx = src_t - s;
+            let ws = w[s];
+            let hv = v[idx];
+            acc_v += ws * hv;
+            acc_a += dw[s] * hv;
+            acc_ec += ws * dv_dec[idx];
+            if need_slope_grad {
+                acc_sl += ws * dv_dsl[idx];
+            }
+        }
+        out_val[t] = acc_v;
+        out_da[t] = acc_a;
+        out_dec[t] = acc_ec;
+        if need_slope_grad {
+            out_dsl[t] = acc_sl;
+        }
+        t += 1;
+    }
+}
+
+/// ゼロアロケーション版の 1 地域・1 R&F チャネル変換（`adstock_weights_and_grad_into` 済みの重みを使用）。
+///
+/// `Adstock(reach * Hill(freq; ec, slope); alpha)` の値および `(alpha, ec, slope)` 微分を
+/// 呼び出し側の既存バッファへ書き込む。
+#[allow(clippy::too_many_arguments)]
+pub fn transform_rf_1d_into(
+    reach: &[f64],
+    freq: &[f64],
+    n_times: usize,
+    w: &[f64],
+    dw: &[f64],
+    ec: f64,
+    slope: f64,
+    max_lag: usize,
+    need_slope_grad: bool,
+    out_val: &mut [f64],
+    out_da: &mut [f64],
+    out_dec: &mut [f64],
+    out_dsl: &mut [f64],
+    scratch_v: &mut [f64],
+    scratch_dec: &mut [f64],
+    scratch_dsl: &mut [f64],
+) {
+    let tm = reach.len();
+    debug_assert_eq!(tm, freq.len());
+    debug_assert!(tm >= n_times);
+    let lag_offset = tm - n_times;
+    let t_full = max_lag.saturating_sub(lag_offset).min(n_times);
+
+    for t in 0..tm {
+        let r = reach[t];
+        let f = freq[t];
+        if r <= 0.0 || f <= 0.0 {
+            scratch_v[t] = 0.0;
+            scratch_dec[t] = 0.0;
+            if need_slope_grad {
+                scratch_dsl[t] = 0.0;
+            }
+            continue;
+        }
+        let (h, _dh_dq, dh_dec, dh_dslope) = hill_and_grads_fast(f, ec, slope, need_slope_grad);
+        scratch_v[t] = r * h;
+        scratch_dec[t] = r * dh_dec;
+        if need_slope_grad {
+            scratch_dsl[t] = r * dh_dslope;
+        }
+    }
+
+    adstock_series_and_grads_into(
+        scratch_v,
+        scratch_dec,
+        scratch_dsl,
+        n_times,
+        lag_offset,
+        t_full,
+        w,
+        dw,
+        max_lag,
+        need_slope_grad,
+        out_val,
+        out_da,
+        out_dec,
+        out_dsl,
+    );
 }
 
 /// ヒル飽和関数 `Hill(q; ec, slope) = 1 / (1 + (q / ec)^(-slope))` の値と
