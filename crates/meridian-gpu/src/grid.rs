@@ -154,18 +154,17 @@ pub fn gpu_build_response_grid(
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: false,
+        ..Default::default()
     }))
-    .ok_or(GpuError::NoAdapter)?;
+    .map_err(|_| GpuError::NoAdapter)?;
 
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
-            label: Some("meridian-gpu-grid-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::Performance,
-        },
-        None,
-    ))
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("meridian-gpu-grid-device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::default(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        ..Default::default()
+    }))
     .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -339,11 +338,13 @@ pub fn gpu_build_response_grid(
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        device.poll(wgpu::Maintain::Wait);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         rx.recv()
             .map_err(|e| GpuError::BufferMap(e.to_string()))?
             .map_err(|e| GpuError::BufferMap(e.to_string()))?;
-        let data = slice.get_mapped_range();
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| GpuError::BufferMap(e.to_string()))?;
         let raw: &[f32] = bytemuck::cast_slice(&data);
 
         // CPU f64 でドロー平均を集約（桁落ち防止）

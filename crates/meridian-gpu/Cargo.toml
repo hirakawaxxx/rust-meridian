@@ -13,4 +13,4 @@ meridian-model.workspace = true
 meridian-sampler.workspace = true
 pollster = "1.0"
 thiserror.workspace = true
-wgpu = "24"
+wgpu = "31"
