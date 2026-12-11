@@ -69,7 +69,11 @@
 <a id="benchmarks"></a>
 ## Benchmarks
 
-Measured on **GitHub Actions (`ubuntu-latest`, AMD EPYC 9V74, 4 logical CPUs, Linux x86_64)** comparing `rust-meridian` and official `google-meridian` (JAX CPU) in **isolated subprocesses** for exact Peak RSS measurement ([Run #48644268782](https://github.com/hirakawaxxx/rust-meridian/actions/runs/48644268782)).
+Performance benchmarks use two to four years of weekly data. Google Meridian recommends at least two years for geo-level models and three years for national models as a rule of thumb. Data needs also depend on variation and the number of parameters. [Google Meridian data collection guide](https://developers.google.com/meridian/docs/pre-modeling/collect-data#timeframe)
+
+The default cases are `geo_10_2y` (10 geos) and `geo_25_2y` (25 geos) with two years of data, plus `full_3y` and `full_4y`. GitHub Actions also runs the three-year Google sample `official_geo_all`. Select `smoke_1y` explicitly for a quick one-year smoke test. The former names `small`, `medium`, and `large` still work as inputs.
+
+The chart and table show an earlier run under the former case names. Its `small` case corresponds to today's `smoke_1y`. The run used GitHub Actions on Linux x86_64 (AMD EPYC 9V74, four logical CPUs). [Benchmark results](https://github.com/hirakawaxxx/rust-meridian/actions/runs/48644268782)
 
 <div align="center">
 <picture>
@@ -83,7 +87,7 @@ Measured on **GitHub Actions (`ubuntu-latest`, AMD EPYC 9V74, 4 logical CPUs, Li
 > On the 4-year full-feature model (`full_4y`: 25 geos × 208 weeks, 5 paid media + 2 controls + 2 Reach &amp; Frequency + 1 organic media + 2 promo flags, 303 dimensions), `rust-meridian` completes end-to-end fitting, analysis, and budget optimization in **2m 38s** using **42.5 MB** RAM — compared to **14m 02s** and **2.70 GB** RAM for official `google-meridian` (**5.3x faster, 63.5x less memory, 0 divergences**).
 
 <details>
-<summary><b>View full 6-case benchmark table &amp; reproduction commands</b></summary>
+<summary><b>View historical results and current benchmark commands</b></summary>
 
 <br/>
 
@@ -100,17 +104,17 @@ Measured on **GitHub Actions (`ubuntu-latest`, AMD EPYC 9V74, 4 logical CPUs, Li
 - **`official_geo_all`**: Google Meridian's official [`geo_all_channels.csv`](https://raw.githubusercontent.com/google/meridian/refs/heads/main/meridian/data/simulated_data/csv/geo_all_channels.csv) (40 geos × 156 weeks, 5 media + 2 controls + 1 organic + Promo + `revenue_per_conversion`).
 - **GPU (`wgpu` Metal) benchmarks**: See [benchmarks/metal_vs_cpu.md](benchmarks/metal_vs_cpu.md).
 
-**Reproduce locally or on GitHub Actions:**
+Current benchmark commands
 ```bash
 # Local (rust-meridian only)
 cargo build --release -p meridian-py --features extension-module
-python3 scripts/compare_meridian.py --suite --cases small,medium,large
+python3 scripts/compare_meridian.py --suite
 
 # Local (with official google-meridian installed in venv)
-/path/to/venv/bin/python scripts/compare_meridian.py --suite --cases small,full_3y,official_geo_all --with-official
+/path/to/venv/bin/python scripts/compare_meridian.py --suite --cases geo_25_2y,full_3y,official_geo_all --with-official
 
 # GitHub Actions (manual workflow_dispatch)
-gh workflow run benchmark.yml -f with_official=true -f cases=small,medium,large,full_3y,full_4y,official_geo_all -f repeats=1
+gh workflow run benchmark.yml
 ```
 
 </details>

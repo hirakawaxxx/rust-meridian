@@ -630,13 +630,13 @@ def main() -> None:
     parser.add_argument(
         "--suite",
         action="store_true",
-        help="スイートケース（small/medium/large/full_3y/full_4y/official_geo_all）を実行",
+        help="2〜4年の地域別合成データでベンチマークを実行",
     )
     parser.add_argument(
         "--cases",
         type=str,
         default=None,
-        help="--suite 時に実行するケースをカンマ区切りで指定（例: small,full_3y,official_geo_all）",
+        help="--suite 時のケースを指定: geo_10_2y,geo_25_2y,full_3y,full_4y,official_geo_all,smoke_1y",
     )
     parser.add_argument("--out-json", type=str, default=None)
     parser.add_argument("--out-csv", type=str, default=None)
@@ -656,7 +656,7 @@ def main() -> None:
     if args.suite:
         all_cases = [
             {
-                "name": "small",
+                "name": "smoke_1y",
                 "geos": 4,
                 "times": 52,
                 "max_lag": 4,
@@ -668,7 +668,7 @@ def main() -> None:
                 "n_controls": 1,
             },
             {
-                "name": "medium",
+                "name": "geo_10_2y",
                 "geos": 10,
                 "times": 104,
                 "max_lag": 4,
@@ -680,7 +680,7 @@ def main() -> None:
                 "n_controls": 1,
             },
             {
-                "name": "large",
+                "name": "geo_25_2y",
                 "geos": 25,
                 "times": 104,
                 "max_lag": 4,
@@ -734,11 +734,17 @@ def main() -> None:
         if args.cases:
             selected = [c.strip() for c in args.cases.split(",") if c.strip()]
             case_map = {c["name"]: c for c in all_cases}
-            cases = [case_map[s] for s in selected if s in case_map]
+            legacy_names = {"small": "smoke_1y", "medium": "geo_10_2y", "large": "geo_25_2y"}
+            case_map.update({old: case_map[new] for old, new in legacy_names.items()})
+            unknown = [name for name in selected if name not in case_map]
+            if unknown:
+                parser.error(f"不明な --cases の値: {', '.join(unknown)}")
+            cases = [case_map[name] for name in selected]
             if not cases:
                 raise SystemExit(f"無効な --cases 指定です: {args.cases}")
         else:
-            cases = all_cases[:3]
+            # 既定のローカル実行は、2年以上の合成データに限る。
+            cases = [case for case in all_cases if case.get("times", 0) >= 104]
     else:
         cases = [
             {
