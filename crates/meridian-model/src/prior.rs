@@ -79,8 +79,11 @@ pub struct PriorDistribution {
     pub tau_g_excl_baseline: Distribution,
     /// 時間ノット値 `knot_values`（既定: `Normal(0, 5)`）。
     pub knot_values: Distribution,
-    /// 統制変数の係数 `gamma_c`（既定: `Normal(0, 5)`）。
+    /// 統制変数の係数（階層平均）`gamma_c`（既定: `Normal(0, 5)`）。
     pub gamma_c: Distribution,
+    /// 統制変数の地域間標準偏差 `xi_c`（既定: `HalfNormal(5)`）。
+    #[serde(default = "default_half_normal_5")]
+    pub xi_c: Distribution,
     /// 残差標準偏差 `sigma`（既定: `HalfNormal(5)`）。
     pub sigma: Distribution,
     /// 有料メディア ROI `roi_m`（既定: `LogNormal(0.2, 0.9)`、チャネル別指定可）。
@@ -119,12 +122,19 @@ pub struct PriorDistribution {
     pub ec_om: PriorParam,
     /// オーガニック媒体ヒル傾き `slope_om`（既定: `Deterministic(1.0)`）。
     pub slope_om: PriorParam,
-    /// 非メディア施策係数 `gamma_n`（既定: `Normal(0, 5)`）。
+    /// 非メディア施策係数（階層平均）`gamma_n`（既定: `Normal(0, 5)`）。
     pub gamma_n: Distribution,
+    /// 非メディア施策の地域間標準偏差 `xi_n`（既定: `HalfNormal(5)`）。
+    #[serde(default = "default_half_normal_5")]
+    pub xi_n: Distribution,
 }
 
 fn default_beta_m() -> PriorParam {
     PriorParam::Scalar(Distribution::HalfNormal { scale: 5.0 })
+}
+
+fn default_half_normal_5() -> Distribution {
+    Distribution::HalfNormal { scale: 5.0 }
 }
 
 impl Default for PriorDistribution {
@@ -142,6 +152,7 @@ impl Default for PriorDistribution {
                 loc: 0.0,
                 scale: 5.0,
             },
+            xi_c: Distribution::HalfNormal { scale: 5.0 },
             sigma: Distribution::HalfNormal { scale: 5.0 },
             roi_m: Distribution::LogNormal {
                 loc: 0.2,
@@ -200,6 +211,7 @@ impl Default for PriorDistribution {
                 loc: 0.0,
                 scale: 5.0,
             },
+            xi_n: Distribution::HalfNormal { scale: 5.0 },
         }
     }
 }

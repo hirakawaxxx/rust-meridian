@@ -517,6 +517,8 @@ impl LogPosteriorBackend for WgpuF32Backend {
 
         let mut gamma_c = vec![0.0; c];
         let mut gamma_dx = vec![0.0; c];
+        let mut xi_c = vec![0.0; c];
+        let mut xi_c_dx = vec![0.0; c];
         for ci in 0..c {
             let p_idx = l.gamma_c.start + ci;
             let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_c);
@@ -524,6 +526,32 @@ impl LogPosteriorBackend for WgpuF32Backend {
             gamma_dx[ci] = ev.dx_du;
             logp += ev.logp_plus_logjac;
             grad[p_idx] += ev.d_logp_du;
+
+            if g > 1 {
+                let x_idx = l.xi_c.start + ci;
+                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_c);
+                xi_c[ci] = ev_x.value;
+                xi_c_dx[ci] = ev_x.dx_du;
+                logp += ev_x.logp_plus_logjac;
+                grad[x_idx] += ev_x.d_logp_du;
+            }
+        }
+        let mut gamma_gc = vec![0.0; g * c];
+        if c > 0 {
+            for gi in 0..g {
+                for ci in 0..c {
+                    if g > 1 {
+                        let z_idx = l.z_gc.start + gi * c + ci;
+                        let z = position[z_idx];
+                        let ev_z = eval_prior_unconstrained(z, std_normal);
+                        logp += ev_z.logp_plus_logjac;
+                        grad[z_idx] += ev_z.d_logp_du;
+                        gamma_gc[gi * c + ci] = gamma_c[ci] + xi_c[ci] * z;
+                    } else {
+                        gamma_gc[gi * c + ci] = gamma_c[ci];
+                    }
+                }
+            }
         }
 
         let sigma_len = l.sigma.len();
@@ -619,8 +647,9 @@ impl LogPosteriorBackend for WgpuF32Backend {
                 let mut val = tau_g[gi] + mu_t[ti];
                 if c > 0 {
                     let base = idx * c;
+                    let gc_base = gi * c;
                     for ci in 0..c {
-                        val += gamma_c[ci] * self.controls_scaled[base + ci];
+                        val += gamma_gc[gc_base + ci] * self.controls_scaled[base + ci];
                     }
                 }
                 mu_gt[idx] = val;
@@ -724,8 +753,10 @@ impl LogPosteriorBackend for WgpuF32Backend {
         }
         let mut grad_mu_t = vec![0.0; t];
         let mut grad_gamma = vec![0.0; c];
+        let mut grad_xi_c = vec![0.0; c];
         for gi in 0..g {
             let mut sum_tau = 0.0;
+            let mut sum_gc = vec![0.0; c];
             for ti in 0..t {
                 let idx = gi * t + ti;
                 let g_gt = grad_mu_gt[idx];
@@ -734,12 +765,20 @@ impl LogPosteriorBackend for WgpuF32Backend {
                 if c > 0 {
                     let base = idx * c;
                     for ci in 0..c {
-                        grad_gamma[ci] += g_gt * self.controls_scaled[base + ci];
+                        sum_gc[ci] += g_gt * self.controls_scaled[base + ci];
                     }
                 }
             }
             if gi >= 1 {
                 grad[l.tau_g_excl_baseline.start + (gi - 1)] += sum_tau * tau_dx[gi];
+            }
+            for ci in 0..c {
+                grad_gamma[ci] += sum_gc[ci];
+                if g > 1 {
+                    let z_idx = l.z_gc.start + gi * c + ci;
+                    grad_xi_c[ci] += sum_gc[ci] * position[z_idx];
+                    grad[z_idx] += sum_gc[ci] * xi_c[ci];
+                }
             }
         }
         let mut grad_knot = vec![0.0; l.n_knots];
@@ -749,6 +788,9 @@ impl LogPosteriorBackend for WgpuF32Backend {
         }
         for ci in 0..c {
             grad[l.gamma_c.start + ci] += grad_gamma[ci] * gamma_dx[ci];
+            if g > 1 {
+                grad[l.xi_c.start + ci] += grad_xi_c[ci] * xi_c_dx[ci];
+            }
         }
 
         for mi in 0..m {
