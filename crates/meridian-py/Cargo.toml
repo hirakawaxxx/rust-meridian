@@ -18,6 +18,6 @@ meridian-backend.workspace = true
 meridian-data.workspace = true
 meridian-model.workspace = true
 meridian-sampler.workspace = true
-pyo3 = { version = "0.29", features = ["abi3-py310"] }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
 serde.workspace = true
 serde_json.workspace = true
