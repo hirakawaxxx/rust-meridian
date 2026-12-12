@@ -3,18 +3,23 @@
 方式: 同じデータ・仕様で本家 Meridian オブジェクトを（学習せずに）作り、
 rust の制約パラメータを arviz.InferenceData に組み直して注入し、save_meridian で書き出す。
 """
-import sys, os, json, time
+import json
+import os
+import sys
+import time
+
 sys.path.insert(0, os.path.dirname(__file__))
-from common import make_data, official_input_data
 import numpy as np
+from common import make_data, official_input_data
+from validation import check_mean
 
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 csv, cfg = make_data(out)
 
-import rust_meridian as rm
 from rust_meridian.data import load as rload
-from rust_meridian.model import model as rmodel, spec as rspec
+from rust_meridian.model import model as rmodel
+from rust_meridian.model import spec as rspec
 
 # --- rust で学習 ---
 rin = rload.CsvDataLoader(csv, rload.CoordToColumns(**cfg["coord_to_columns"]),
@@ -30,10 +35,11 @@ G, M, C = len(raw["geos"]), len(raw["media_channels"]), len(raw["control_variabl
 print("rust keys:", sorted(k for k, v in chains[0][0].items() if v not in ([], None)))
 
 # --- 本家オブジェクト（未学習）---
-import arviz as az, xarray as xr
+import arviz as az
+import xarray as xr
+from meridian.analysis import analyzer
 from meridian.model import model, spec
 from meridian.schema.serde import meridian_serde
-from meridian.analysis import analyzer
 
 oin = official_input_data(csv, cfg)
 mmm = model.Meridian(input_data=oin, model_spec=spec.ModelSpec(max_lag=8))
@@ -77,9 +83,16 @@ rr = {c["channel_name"]: c for c in json.loads(rmmm.fitted_model.analyze_json(0.
 print("\nchannel   official-on-rust-draws ROI mean [ci]   |   rust analyzer ROI mean [q05,q95]")
 for ch in raw["media_channels"]:
     r = sm["roi"].sel(channel=ch)
-    print(f"{ch:10s} {float(r.sel(metric='mean')):.4f} [{float(r.sel(metric='ci_lo')):.4f},{float(r.sel(metric='ci_hi')):.4f}]"
-          f"   |   {rr[ch]['roi']['mean']:.4f} [{rr[ch]['roi']['q05']:.4f},{rr[ch]['roi']['q95']:.4f}]")
-    io = sm["incremental_outcome"].sel(channel=ch, metric="mean")
-    print(f"{'':10s} incr outcome official {float(io):.1f} | rust {rr[ch]['incremental_outcome']['mean']:.1f}")
+    off_roi_mean = float(r.sel(metric="mean"))
+    rust_roi_mean = rr[ch]["roi"]["mean"]
+    check_mean(ch, "roi", off_roi_mean, rust_roi_mean)
+    print(
+        f"{ch:10s} {off_roi_mean:.6f} [{float(r.sel(metric='ci_lo')):.4f},{float(r.sel(metric='ci_hi')):.4f}]"
+        f"   |   {rust_roi_mean:.6f} [{rr[ch]['roi']['q05']:.4f},{rr[ch]['roi']['q95']:.4f}]"
+    )
+    off_io_mean = float(sm["incremental_outcome"].sel(channel=ch, metric="mean"))
+    rust_io_mean = rr[ch]["incremental_outcome"]["mean"]
+    check_mean(ch, "incremental_outcome", off_io_mean, rust_io_mean)
+    print(f"{'':10s} incr outcome official {off_io_mean:.4f} | rust {rust_io_mean:.4f}")
 pa = an.predictive_accuracy()
 print("\npredictive_accuracy:\n", pa.to_dataframe().reset_index().to_string())
