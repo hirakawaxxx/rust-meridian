@@ -50,7 +50,7 @@ jobs:
           /tmp/wheel-test/bin/pip install --no-deps dist/*.whl
           /tmp/wheel-test/bin/python -c "import rust_meridian; from rust_meridian.model import model, spec; print('OK:', rust_meridian.__file__)"
       - name: Upload wheel
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-linux-${{ matrix.target }}
           path: dist
@@ -81,7 +81,7 @@ jobs:
           /tmp/wheel-test/bin/pip install --no-deps dist/*.whl
           /tmp/wheel-test/bin/python -c "import rust_meridian; from rust_meridian.model import model, spec; print('OK:', rust_meridian.__file__)"
       - name: Upload wheel
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-macos-${{ matrix.target }}
           path: dist
@@ -107,7 +107,7 @@ jobs:
           /tmp/wheel-test/Scripts/pip install --no-deps dist/*.whl
           /tmp/wheel-test/Scripts/python -c "import rust_meridian; from rust_meridian.model import model, spec; print('OK:', rust_meridian.__file__)"
       - name: Upload wheel
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-windows-x64
           path: dist
@@ -123,7 +123,7 @@ jobs:
           command: sdist
           args: --locked --out dist
       - name: Upload sdist
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
           path: dist
