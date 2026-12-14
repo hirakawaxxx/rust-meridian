@@ -1,0 +1,37 @@
+name: Dependabot PR Triage
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+# 最小権限: PR メタデータのみ利用（コード実行・マージ・承認なし）
+permissions:
+  contents: read
+
+jobs:
+  triage:
+    name: dependabot-triage
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout triage script (base ref only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/dependabot_triage.py
+          sparse-checkout-cone-mode: false
+
+      - name: Run triage and write Job Summary
+        env:
+          PR_USER_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          summary="$(python3 scripts/dependabot_triage.py)"
+          if [ -n "$summary" ]; then
+            printf '%s' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          fi
