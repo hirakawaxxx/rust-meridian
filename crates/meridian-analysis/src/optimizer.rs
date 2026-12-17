@@ -23,6 +23,19 @@ pub struct GridConfig {
     pub end_time_idx: Option<usize>,
 }
 
+impl GridConfig {
+    /// `min_multiplier` から `multiplier_step` 刻みで `max_multiplier` までの倍率列（上限で丸める）。
+    pub fn multipliers(&self) -> Vec<f64> {
+        let mut multipliers = Vec::new();
+        let mut mult = self.min_multiplier;
+        while mult <= self.max_multiplier + 1e-12 {
+            multipliers.push(mult.min(self.max_multiplier));
+            mult += self.multiplier_step;
+        }
+        multipliers
+    }
+}
+
 impl Default for GridConfig {
     fn default() -> Self {
         Self {
@@ -102,45 +115,21 @@ impl ResponseGrid {
         }
 
         // グリッド倍率列の生成
-        let mut multipliers = Vec::new();
-        let mut mult = config.min_multiplier;
-        while mult <= config.max_multiplier + 1e-12 {
-            multipliers.push(mult.min(config.max_multiplier));
-            mult += config.multiplier_step;
-        }
+        let mut multipliers = config.multipliers();
         if multipliers.is_empty() {
             multipliers.push(1.0);
         }
 
         // revenue_scale_gt = u_{g,t}[Y] * p_g * s_Y
-        let s_y = scaled.kpi_transformer.std;
-        let mut revenue_scale_gt = vec![0.0; g * t];
-        for gi in 0..g {
-            let pop_sy = input.population[gi] * s_y;
-            for ti in 0..t {
-                let rpk = match &input.revenue_per_kpi {
-                    Some(arr) => arr.get(gi, ti),
-                    None => 1.0,
-                };
-                revenue_scale_gt[gi * t + ti] = rpk * pop_sy;
-            }
-        }
+        let revenue_scale_gt = input.revenue_scale_gt(scaled.kpi_transformer.std);
 
         let n_mult = multipliers.len();
         let inv_n_draws = 1.0 / (all_draws.len() as f64);
 
         let mut channels = Vec::with_capacity(m);
         for mi in 0..m {
-            let mut media_series_g = vec![vec![0.0; tm]; g];
-            let mut hist_spend = 0.0;
-            for gi in 0..g {
-                for ti in 0..tm {
-                    media_series_g[gi][ti] = scaled.media_scaled.get(gi, ti, mi);
-                }
-                for ti in start_t..end_t {
-                    hist_spend += input.media_spend.get(gi, ti, mi);
-                }
-            }
+            let media_series_g = scaled.media_scaled.series(mi);
+            let hist_spend = input.media_spend.sum_k(mi, start_t..end_t);
 
             // 全ドローにわたって rayon 並列化し、各スレッドでワークバッファを再利用。
             // 返り値は (historical_outcome_sum, grid_outcome_sums[n_mult])。
@@ -264,18 +253,9 @@ impl ResponseGrid {
             (&scaled.reach_scaled, &input.frequency, &input.rf_spend)
         {
             for ri in 0..r {
-                let mut rc_g = vec![vec![0.0; tm]; g];
-                let mut fr_g = vec![vec![0.0; tm]; g];
-                let mut hist_spend = 0.0;
-                for gi in 0..g {
-                    for ti in 0..tm {
-                        rc_g[gi][ti] = rc.get(gi, ti, ri);
-                        fr_g[gi][ti] = fr.get(gi, ti, ri);
-                    }
-                    for ti in start_t..end_t {
-                        hist_spend += sp.get(gi, ti, ri);
-                    }
-                }
+                let rc_g = rc.series(ri);
+                let fr_g = fr.series(ri);
+                let hist_spend = sp.sum_k(ri, start_t..end_t);
 
                 let hist_sum: f64 = all_draws
                     .par_iter()

@@ -218,8 +218,7 @@ fn cmd_optimize(args: &[String]) -> Result<(), CliError> {
             min_multiplier: min_mult,
             max_multiplier: max_mult,
             multiplier_step: step,
-            start_time_idx: 0,
-            end_time_idx: None,
+            ..Default::default()
         },
     )
     .map_err(|e| CliError::Runtime(e.to_string()))?;

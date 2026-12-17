@@ -26,3 +26,24 @@ pub enum GpuError {
     #[error("入力データが不正です: {0}")]
     InvalidInput(String),
 }
+
+/// 高性能 GPU アダプタを選び、`label` 付きのデバイスとキューを取得する。
+fn request_device(label: &str) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), GpuError> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .map_err(|_| GpuError::NoAdapter)?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::default(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        ..Default::default()
+    }))
+    .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
+    Ok((adapter, device, queue))
+}

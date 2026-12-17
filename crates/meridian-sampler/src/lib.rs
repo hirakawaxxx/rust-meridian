@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use meridian_backend::{BackendError, ConstrainedParams, CpuF64Backend, LogPosteriorBackend};
-use meridian_model::{Distribution, PriorType};
+use meridian_model::{Distribution, PriorParam, PriorType};
 use nuts_rs::{Chain, CpuLogpFunc, CpuMath, DiagNutsSettings, HasDims, LogpError, Settings};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -320,105 +320,55 @@ pub fn sample_prior(
 ) -> Result<Vec<ConstrainedParams>, SamplerError> {
     let l = backend.layout();
     let spec = backend.spec();
-    let prior = &spec.prior;
-    let std_normal = Distribution::Normal {
+    let p = &spec.prior;
+    let std_normal = PriorParam::Scalar(Distribution::Normal {
         loc: 0.0,
         scale: 1.0,
+    });
+    let head = |prior_type, roi: &PriorParam, beta: &PriorParam| match prior_type {
+        PriorType::Roi => roi.clone(),
+        PriorType::Coefficient => beta.clone(),
     };
+    let s = |d: Distribution| PriorParam::Scalar(d);
+    // 位置ベクトルの配置順に並べる（乱数の消費順を固定するため）。
+    let blocks = [
+        (&l.tau_g_excl_baseline, s(p.tau_g_excl_baseline)),
+        (&l.knot_values, s(p.knot_values)),
+        (&l.gamma_c, s(p.gamma_c)),
+        (&l.xi_c, s(p.xi_c)),
+        (&l.z_gc, std_normal.clone()),
+        (&l.sigma, s(p.sigma)),
+        (&l.roi_m, head(spec.media_prior_type, &p.roi_m, &p.beta_m)),
+        (&l.eta_m, p.eta_m.clone()),
+        (&l.alpha_m, p.alpha_m.clone()),
+        (&l.ec_m, p.ec_m.clone()),
+        (&l.slope_m, p.slope_m.clone()),
+        (&l.z_gm, std_normal.clone()),
+        (&l.roi_rf, head(spec.rf_prior_type, &p.roi_rf, &p.beta_rf)),
+        (&l.eta_rf, p.eta_rf.clone()),
+        (&l.alpha_rf, p.alpha_rf.clone()),
+        (&l.ec_rf, p.ec_rf.clone()),
+        (&l.slope_rf, p.slope_rf.clone()),
+        (&l.z_grf, std_normal.clone()),
+        (&l.beta_om, p.beta_om.clone()),
+        (&l.eta_om, p.eta_om.clone()),
+        (&l.alpha_om, p.alpha_om.clone()),
+        (&l.ec_om, p.ec_om.clone()),
+        (&l.slope_om, p.slope_om.clone()),
+        (&l.z_gom, std_normal.clone()),
+        (&l.gamma_n, s(p.gamma_n)),
+        (&l.xi_n, s(p.xi_n)),
+        (&l.z_gn, std_normal),
+    ];
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut positions = Vec::with_capacity(n_draws);
-
     for _ in 0..n_draws {
         let mut pos = vec![0.0; l.total_dim];
-        for idx in l.tau_g_excl_baseline.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.tau_g_excl_baseline);
-        }
-        for idx in l.knot_values.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.knot_values);
-        }
-        for idx in l.gamma_c.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.gamma_c);
-        }
-        for idx in l.xi_c.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.xi_c);
-        }
-        for idx in l.z_gc.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
-        }
-        for idx in l.sigma.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.sigma);
-        }
-        for (mi, idx) in l.roi_m.clone().enumerate() {
-            let d = match spec.media_prior_type {
-                PriorType::Roi => prior.roi_m.at(mi),
-                PriorType::Coefficient => prior.beta_m.at(mi),
-            };
-            pos[idx] = sample_prior_unconstrained(&mut rng, d);
-        }
-        for (mi, idx) in l.eta_m.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.eta_m.at(mi));
-        }
-        for (mi, idx) in l.alpha_m.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.alpha_m.at(mi));
-        }
-        for (mi, idx) in l.ec_m.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.ec_m.at(mi));
-        }
-        for (mi, idx) in l.slope_m.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.slope_m.at(mi));
-        }
-        for idx in l.z_gm.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
-        }
-        for (ri, idx) in l.roi_rf.clone().enumerate() {
-            let d = match spec.rf_prior_type {
-                PriorType::Roi => prior.roi_rf.at(ri),
-                PriorType::Coefficient => prior.beta_rf.at(ri),
-            };
-            pos[idx] = sample_prior_unconstrained(&mut rng, d);
-        }
-        for (ri, idx) in l.eta_rf.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.eta_rf.at(ri));
-        }
-        for (ri, idx) in l.alpha_rf.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.alpha_rf.at(ri));
-        }
-        for (ri, idx) in l.ec_rf.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.ec_rf.at(ri));
-        }
-        for (ri, idx) in l.slope_rf.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.slope_rf.at(ri));
-        }
-        for idx in l.z_grf.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
-        }
-        for (oi, idx) in l.beta_om.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.beta_om.at(oi));
-        }
-        for (oi, idx) in l.eta_om.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.eta_om.at(oi));
-        }
-        for (oi, idx) in l.alpha_om.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.alpha_om.at(oi));
-        }
-        for (oi, idx) in l.ec_om.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.ec_om.at(oi));
-        }
-        for (oi, idx) in l.slope_om.clone().enumerate() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.slope_om.at(oi));
-        }
-        for idx in l.z_gom.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
-        }
-        for idx in l.gamma_n.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.gamma_n);
-        }
-        for idx in l.xi_n.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, prior.xi_n);
-        }
-        for idx in l.z_gn.clone() {
-            pos[idx] = sample_prior_unconstrained(&mut rng, std_normal);
+        for (range, prior) in &blocks {
+            for (i, idx) in (*range).clone().enumerate() {
+                pos[idx] = sample_prior_unconstrained(&mut rng, prior.at(i));
+            }
         }
         positions.push(pos);
     }

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ModelSpec;
+
 /// 各時点の疎な線形補間エントリ（非ゼロ重みは最大 2 個）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct KnotRow {
@@ -111,6 +113,17 @@ impl KnotBasis {
         }
     }
 
+    /// `ModelSpec` のノット指定（`knot_positions` > `n_knots` > Meridian 既定）から構築する。
+    pub fn for_spec(spec: &ModelSpec, n_geos: usize, n_times: usize) -> Self {
+        match (&spec.knot_positions, spec.n_knots) {
+            (Some(pos), _) => {
+                Self::from_positions(n_times, pos.iter().map(|&p| p as f64).collect())
+            }
+            (None, Some(k)) => Self::from_n_knots(n_times, k),
+            (None, None) => Self::default_for(n_geos, n_times),
+        }
+    }
+
     /// 指定されたノット数 `n_knots`（`1 <= K <= T`）を `0..=(T-1)` に等間隔配置する。
     pub fn from_n_knots(n_times: usize, n_knots: usize) -> Self {
         assert!(n_times >= 1, "n_times は 1 以上必要です");
@@ -193,19 +206,6 @@ impl KnotBasis {
     #[inline]
     pub fn n_knots(&self) -> usize {
         self.knot_positions.len()
-    }
-
-    /// 時点 `t`、ノット `k` の線形補間重み `W[t, k]`。
-    #[inline]
-    pub fn weight(&self, t: usize, k: usize) -> f64 {
-        let r = self.rows[t];
-        if r.lo == k {
-            r.w_lo
-        } else if r.hi == k {
-            r.w_hi
-        } else {
-            0.0
-        }
     }
 
     /// ノット値 `b`（長さ `K`）から時間切片 `mu`（長さ `T`）を既存バッファへ書き込む（ゼロアロケーション）。

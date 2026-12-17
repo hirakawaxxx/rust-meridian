@@ -1,5 +1,7 @@
 //! 行優先（row-major）の連続メモリで 2 次元・3 次元配列を表現する軽量コンテナ。
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::DataError;
@@ -47,6 +49,11 @@ impl Array2D {
     #[inline]
     pub fn as_slice(&self) -> &[f64] {
         &self.data
+    }
+
+    /// 要素ベクタを取り出す。
+    pub fn into_vec(self) -> Vec<f64> {
+        self.data
     }
 
     #[inline]
@@ -120,6 +127,11 @@ impl Array3D {
         &self.data
     }
 
+    /// 要素ベクタを取り出す。
+    pub fn into_vec(self) -> Vec<f64> {
+        self.data
+    }
+
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [f64] {
         &mut self.data
@@ -137,6 +149,24 @@ impl Array3D {
         debug_assert!(i < self.shape[0] && j < self.shape[1] && k < self.shape[2]);
         let idx = (i * self.shape[1] + j) * self.shape[2] + k;
         self.data[idx] = value;
+    }
+
+    /// 第 3 軸を `k` に固定した `[d0][d1]` の系列を取り出す。
+    pub fn series(&self, k: usize) -> Vec<Vec<f64>> {
+        (0..self.shape[0])
+            .map(|i| (0..self.shape[1]).map(|j| self.get(i, j, k)).collect())
+            .collect()
+    }
+
+    /// 第 3 軸を `k` に固定し、全 `i` と `j ∈ js` の要素を `i` 外側の順で合計する。
+    pub fn sum_k(&self, k: usize, js: Range<usize>) -> f64 {
+        let mut sum = 0.0;
+        for i in 0..self.shape[0] {
+            for j in js.clone() {
+                sum += self.get(i, j, k);
+            }
+        }
+        sum
     }
 
     /// すべての要素が有限値（NaN / Inf でない）か確認する。

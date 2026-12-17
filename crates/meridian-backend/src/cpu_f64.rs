@@ -3,14 +3,15 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use meridian_data::{InputData, ScaledInputData};
+use meridian_data::{Array3D, InputData, ScaledInputData};
 use meridian_model::{
-    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, PriorType, adstock_weights_and_grad_into,
-    transform_media_1d, transform_media_1d_into, transform_rf_1d, transform_rf_1d_into,
+    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, PriorParam, PriorType,
+    adstock_weights_and_grad_into, transform_media_1d, transform_media_1d_into, transform_rf_1d,
+    transform_rf_1d_into,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::bijector::eval_prior_unconstrained;
+use crate::bijector::{accumulate_prior, unconstrained_to_constrained};
 use crate::{BackendError, LogPosteriorBackend};
 
 /// 非制約パラメータベクトル内における各パラメータブロックの配置。
@@ -261,6 +262,8 @@ pub struct CpuF64Backend {
     revenue_scale_gt: Vec<f64>,
     total_cost_m: Vec<f64>,
     total_cost_rf: Vec<f64>,
+    /// メディア期間数 `T_m`（`>= T`）。
+    n_media_times: usize,
 }
 
 impl CpuF64Backend {
@@ -282,89 +285,45 @@ impl CpuF64Backend {
         let o = input.n_organic_media_channels();
         let n = input.n_non_media_treatments();
 
-        let knot_basis = if let Some(ref positions) = spec.knot_positions {
-            let pos_f64: Vec<f64> = positions.iter().map(|&p| p as f64).collect();
-            KnotBasis::from_positions(t, pos_f64)
-        } else {
-            match spec.n_knots {
-                Some(k) => KnotBasis::from_n_knots(t, k),
-                None => KnotBasis::default_for(g, t),
-            }
-        };
+        let knot_basis = KnotBasis::for_spec(&spec, g, t);
         let baseline_geo = spec.baseline_geo.unwrap_or(0);
         if baseline_geo >= g {
             return Err(BackendError::NumericalError(format!(
                 "baseline_geo ({baseline_geo}) が地域数 ({g}) の範囲外です"
             )));
         }
-        let holdout_mask = match &spec.holdout_mask {
-            Some(mask) => {
-                if mask.len() != g * t {
-                    return Err(BackendError::DimensionMismatch {
-                        expected: g * t,
-                        actual: mask.len(),
-                    });
-                }
-                Some(mask.clone())
-            }
-            None => None,
-        };
+        if let Some(mask) = &spec.holdout_mask
+            && mask.len() != g * t
+        {
+            return Err(BackendError::DimensionMismatch {
+                expected: g * t,
+                actual: mask.len(),
+            });
+        }
+        let holdout_mask = spec.holdout_mask.clone();
         let layout = ParamLayout::build(g, t, knot_basis.n_knots(), c, m, r, o, n, &spec);
 
-        let mut media_series = vec![vec![vec![0.0; tm]; g]; m];
-        for mi in 0..m {
-            for gi in 0..g {
-                for ti in 0..tm {
-                    media_series[mi][gi][ti] = scaled.media_scaled.get(gi, ti, mi);
-                }
-            }
-        }
+        let media_series = (0..m).map(|mi| scaled.media_scaled.series(mi)).collect();
+        let (reach_series, freq_series) = match (&scaled.reach_scaled, &input.frequency) {
+            (Some(reach), Some(freq)) => (
+                (0..r).map(|ri| reach.series(ri)).collect(),
+                (0..r).map(|ri| freq.series(ri)).collect(),
+            ),
+            _ => (
+                vec![vec![vec![0.0; tm]; g]; r],
+                vec![vec![vec![0.0; tm]; g]; r],
+            ),
+        };
+        let organic_series = match &scaled.organic_media_scaled {
+            Some(om) => (0..o).map(|oi| om.series(oi)).collect(),
+            None => vec![vec![vec![0.0; tm]; g]; o],
+        };
 
-        let mut reach_series = vec![vec![vec![0.0; tm]; g]; r];
-        let mut freq_series = vec![vec![vec![0.0; tm]; g]; r];
-        if let (Some(reach), Some(freq)) = (&scaled.reach_scaled, &scaled.frequency_raw) {
-            for ri in 0..r {
-                for gi in 0..g {
-                    for ti in 0..tm {
-                        reach_series[ri][gi][ti] = reach.get(gi, ti, ri);
-                        freq_series[ri][gi][ti] = freq.get(gi, ti, ri);
-                    }
-                }
-            }
-        }
-
-        let mut organic_series = vec![vec![vec![0.0; tm]; g]; o];
-        if let Some(om) = &scaled.organic_media_scaled {
-            for oi in 0..o {
-                for gi in 0..g {
-                    for ti in 0..tm {
-                        organic_series[oi][gi][ti] = om.get(gi, ti, oi);
-                    }
-                }
-            }
-        }
-
-        let s_y = scaled.kpi_transformer.std;
-        let mut revenue_scale_gt = vec![0.0; g * t];
-        for gi in 0..g {
-            let pop_sy = input.population[gi] * s_y;
-            for ti in 0..t {
-                let rpk = match &input.revenue_per_kpi {
-                    Some(arr) => arr.get(gi, ti),
-                    None => 1.0,
-                };
-                revenue_scale_gt[gi * t + ti] = rpk * pop_sy;
-            }
-        }
+        let revenue_scale_gt = input.revenue_scale_gt(scaled.kpi_transformer.std);
 
         let mut total_cost_m = vec![0.0; m];
         for mi in 0..m {
-            let mut sum = 0.0;
-            for gi in 0..g {
-                for ti in 0..t {
-                    sum += input.media_spend.get(gi, ti, mi);
-                }
-            }
+            let sum = input.media_spend.sum_k(mi, 0..t);
             if sum <= 0.0 {
                 return Err(BackendError::NumericalError(format!(
                     "チャネル {mi} の総広告費が 0 以下です"
@@ -376,12 +335,7 @@ impl CpuF64Backend {
         let mut total_cost_rf = vec![0.0; r];
         if let Some(rf_spend) = &input.rf_spend {
             for ri in 0..r {
-                let mut sum = 0.0;
-                for gi in 0..g {
-                    for ti in 0..t {
-                        sum += rf_spend.get(gi, ti, ri);
-                    }
-                }
+                let sum = rf_spend.sum_k(ri, 0..t);
                 if sum <= 0.0 {
                     return Err(BackendError::NumericalError(format!(
                         "R&F チャネル {ri} の総広告費が 0 以下です"
@@ -391,14 +345,14 @@ impl CpuF64Backend {
             }
         }
 
-        let controls_scaled = match &scaled.controls_scaled {
-            Some(arr) => arr.as_slice().to_vec(),
-            None => Vec::new(),
-        };
-        let non_media_scaled = match &scaled.non_media_scaled {
-            Some(arr) => arr.as_slice().to_vec(),
-            None => Vec::new(),
-        };
+        let controls_scaled = scaled
+            .controls_scaled
+            .map(Array3D::into_vec)
+            .unwrap_or_default();
+        let non_media_scaled = scaled
+            .non_media_scaled
+            .map(Array3D::into_vec)
+            .unwrap_or_default();
 
         Ok(Self {
             spec,
@@ -406,7 +360,7 @@ impl CpuF64Backend {
             layout,
             baseline_geo,
             holdout_mask,
-            kpi_scaled: scaled.kpi_scaled.as_slice().to_vec(),
+            kpi_scaled: scaled.kpi_scaled.into_vec(),
             controls_scaled,
             media_series,
             reach_series,
@@ -416,6 +370,7 @@ impl CpuF64Backend {
             revenue_scale_gt,
             total_cost_m,
             total_cost_rf,
+            n_media_times: tm,
         })
     }
 
@@ -425,6 +380,37 @@ impl CpuF64Backend {
 
     pub fn spec(&self) -> &ModelSpec {
         &self.spec
+    }
+
+    // 以下は GPU バックエンド等が同じ前処理結果を再計算せずに共有するためのアクセサ。
+
+    pub fn knot_basis(&self) -> &KnotBasis {
+        &self.knot_basis
+    }
+
+    /// スケーリング済み KPI（行優先 `[G * T]`）。
+    pub fn kpi_scaled(&self) -> &[f64] {
+        &self.kpi_scaled
+    }
+
+    /// スケーリング済み統制変数（行優先 `[G * T * C]`）。
+    pub fn controls_scaled(&self) -> &[f64] {
+        &self.controls_scaled
+    }
+
+    /// 行優先 `[G * T]` の収益スケール。
+    pub fn revenue_scale_gt(&self) -> &[f64] {
+        &self.revenue_scale_gt
+    }
+
+    /// 通常メディアのチャネル別総広告費。
+    pub fn total_cost_m(&self) -> &[f64] {
+        &self.total_cost_m
+    }
+
+    /// スケーリング済み通常メディア系列 `[M][G][T_m]`。
+    pub fn media_series(&self) -> &[Vec<Vec<f64>>] {
+        &self.media_series
     }
 
     /// 非制約位置ベクトルから制約空間のパラメータを復元する。
@@ -439,36 +425,29 @@ impl CpuF64Backend {
         let g = l.n_geos;
         let t = l.n_times;
         let c = l.n_controls;
-        let m = l.n_media;
-        let r = l.n_rf;
         let o = l.n_organic;
         let n = l.n_non_media;
         let prior = &self.spec.prior;
+        let values = |r: &Range<usize>, dist: Distribution| -> Vec<f64> {
+            position[r.clone()]
+                .iter()
+                .map(|&u| unconstrained_to_constrained(u, dist))
+                .collect()
+        };
 
         let mut tau_g = vec![0.0; g];
         let mut excl_idx = 0usize;
         for gi in 0..g {
-            if gi == self.baseline_geo {
-                tau_g[gi] = 0.0;
-            } else {
+            if gi != self.baseline_geo {
                 let u = position[l.tau_g_excl_baseline.start + excl_idx];
-                tau_g[gi] = eval_prior_unconstrained(u, prior.tau_g_excl_baseline).value;
+                tau_g[gi] = unconstrained_to_constrained(u, prior.tau_g_excl_baseline);
                 excl_idx += 1;
             }
         }
-        let knot_values: Vec<f64> = position[l.knot_values.clone()]
-            .iter()
-            .map(|&u| eval_prior_unconstrained(u, prior.knot_values).value)
-            .collect();
-        let gamma_c: Vec<f64> = position[l.gamma_c.clone()]
-            .iter()
-            .map(|&u| eval_prior_unconstrained(u, prior.gamma_c).value)
-            .collect();
-        let xi_c: Vec<f64> = if g > 1 {
-            position[l.xi_c.clone()]
-                .iter()
-                .map(|&u| eval_prior_unconstrained(u, prior.xi_c).value)
-                .collect()
+        let knot_values = values(&l.knot_values, prior.knot_values);
+        let gamma_c = values(&l.gamma_c, prior.gamma_c);
+        let xi_c = if g > 1 {
+            values(&l.xi_c, prior.xi_c)
         } else {
             vec![0.0; c]
         };
@@ -482,250 +461,86 @@ impl CpuF64Backend {
                 };
             }
         }
-        let sigma: Vec<f64> = position[l.sigma.clone()]
-            .iter()
-            .map(|&u| eval_prior_unconstrained(u, prior.sigma).value)
-            .collect();
+        let sigma = values(&l.sigma, prior.sigma);
 
-        // 通常メディア
-        let mut roi_m = vec![0.0; m];
-        let mut eta_m = vec![0.0; m];
-        let mut alpha_m = vec![0.0; m];
-        let mut ec_m = vec![0.0; m];
-        let mut slope_m = vec![0.0; m];
-        let mut beta_m = vec![0.0; m];
-        let mut beta_gm = vec![0.0; g * m];
+        // チャネル系パラメータは logp と同じ評価器で値だけ取り出す（対数密度・勾配は捨てる）。
+        let mut unused_logp = 0.0;
+        let mut unused_grad = vec![0.0; l.total_dim];
+        let mut channel_priors = |kind: &ChannelKind| {
+            let mut pr = ChannelPriors::default();
+            eval_channel_priors(
+                kind,
+                g,
+                position,
+                &mut unused_logp,
+                &mut unused_grad,
+                &mut pr,
+            );
+            pr
+        };
+        let media_kind = self.media_kind();
+        let rf_kind = self.rf_kind();
+        let organic_kind = self.organic_kind();
+        let pm = channel_priors(&media_kind);
+        let prf = channel_priors(&rf_kind);
+        let pom = channel_priors(&organic_kind);
 
-        for mi in 0..m {
-            eta_m[mi] = if g > 1 {
-                eval_prior_unconstrained(position[l.eta_m.start + mi], prior.eta_m.at(mi)).value
-            } else {
-                0.0
-            };
-            alpha_m[mi] =
-                eval_prior_unconstrained(position[l.alpha_m.start + mi], prior.alpha_m.at(mi))
-                    .value;
-            ec_m[mi] =
-                eval_prior_unconstrained(position[l.ec_m.start + mi], prior.ec_m.at(mi)).value;
-            slope_m[mi] = match prior.slope_m.at(mi) {
-                Distribution::Deterministic { value } => value,
-                dist => eval_prior_unconstrained(position[l.slope_m.start + mi], dist).value,
-            };
-
-            let mut m_sum_g = vec![0.0; g];
-            for gi in 0..g {
-                let tr = transform_media_1d(
+        let (roi_m, beta_m, beta_gm) = self.constrain_paid_channels(
+            &media_kind,
+            &pm,
+            position,
+            &self.total_cost_m,
+            self.spec.media_prior_type,
+            |mi, gi| {
+                transform_media_1d(
                     &self.media_series[mi][gi],
                     t,
-                    alpha_m[mi],
-                    ec_m[mi],
-                    slope_m[mi],
+                    pm.alpha[mi],
+                    pm.ec[mi],
+                    pm.slope[mi],
                     self.spec.max_lag,
                     self.spec.adstock_decay_type,
                     self.spec.hill_before_adstock,
-                );
-                m_sum_g[gi] = (0..t)
-                    .map(|ti| self.revenue_scale_gt[gi * t + ti] * tr.values[ti])
-                    .sum();
-            }
-            let z_g: Vec<f64> = (0..g)
-                .map(|gi| {
-                    if g > 1 {
-                        position[l.z_gm.start + gi * m + mi]
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-
-            match self.spec.media_prior_type {
-                PriorType::Roi => {
-                    let roi =
-                        eval_prior_unconstrained(position[l.roi_m.start + mi], prior.roi_m.at(mi))
-                            .value;
-                    roi_m[mi] = roi;
-                    let (bm, bg) = solve_roi_betas(
-                        roi,
-                        self.total_cost_m[mi],
-                        eta_m[mi],
-                        &z_g,
-                        &m_sum_g,
-                        self.spec.media_effects_dist,
-                    )?;
-                    beta_m[mi] = bm;
-                    for gi in 0..g {
-                        beta_gm[gi * m + mi] = bg[gi];
-                    }
-                }
-                PriorType::Coefficient => {
-                    let bm =
-                        eval_prior_unconstrained(position[l.roi_m.start + mi], prior.beta_m.at(mi))
-                            .value;
-                    beta_m[mi] = bm;
-                    let mut total_inc = 0.0;
-                    for gi in 0..g {
-                        let bg = match self.spec.media_effects_dist {
-                            MediaEffectsDist::LogNormal => bm * (eta_m[mi] * z_g[gi]).exp(),
-                            MediaEffectsDist::Normal => bm + eta_m[mi] * z_g[gi],
-                        };
-                        beta_gm[gi * m + mi] = bg;
-                        total_inc += bg * m_sum_g[gi];
-                    }
-                    roi_m[mi] = total_inc / self.total_cost_m[mi];
-                }
-            }
-        }
-
-        // R&F チャネル
-        let mut roi_rf = vec![0.0; r];
-        let mut eta_rf = vec![0.0; r];
-        let mut alpha_rf = vec![0.0; r];
-        let mut ec_rf = vec![0.0; r];
-        let mut slope_rf = vec![0.0; r];
-        let mut beta_rf = vec![0.0; r];
-        let mut beta_grf = vec![0.0; g * r];
-
-        for ri in 0..r {
-            eta_rf[ri] = if g > 1 {
-                eval_prior_unconstrained(position[l.eta_rf.start + ri], prior.eta_rf.at(ri)).value
-            } else {
-                0.0
-            };
-            alpha_rf[ri] =
-                eval_prior_unconstrained(position[l.alpha_rf.start + ri], prior.alpha_rf.at(ri))
-                    .value;
-            ec_rf[ri] =
-                eval_prior_unconstrained(position[l.ec_rf.start + ri], prior.ec_rf.at(ri)).value;
-            slope_rf[ri] = match prior.slope_rf.at(ri) {
-                Distribution::Deterministic { value } => value,
-                dist => eval_prior_unconstrained(position[l.slope_rf.start + ri], dist).value,
-            };
-
-            let mut m_sum_g = vec![0.0; g];
-            for gi in 0..g {
-                let tr = transform_rf_1d(
+                )
+                .values
+            },
+        )?;
+        let (roi_rf, beta_rf, beta_grf) = self.constrain_paid_channels(
+            &rf_kind,
+            &prf,
+            position,
+            &self.total_cost_rf,
+            self.spec.rf_prior_type,
+            |ri, gi| {
+                transform_rf_1d(
                     &self.reach_series[ri][gi],
                     &self.freq_series[ri][gi],
                     t,
-                    alpha_rf[ri],
-                    ec_rf[ri],
-                    slope_rf[ri],
+                    prf.alpha[ri],
+                    prf.ec[ri],
+                    prf.slope[ri],
                     self.spec.max_lag,
                     self.spec.adstock_decay_type,
-                );
-                m_sum_g[gi] = (0..t)
-                    .map(|ti| self.revenue_scale_gt[gi * t + ti] * tr.values[ti])
-                    .sum();
-            }
-            let z_g: Vec<f64> = (0..g)
-                .map(|gi| {
-                    if g > 1 {
-                        position[l.z_grf.start + gi * r + ri]
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-
-            match self.spec.rf_prior_type {
-                PriorType::Roi => {
-                    let roi = eval_prior_unconstrained(
-                        position[l.roi_rf.start + ri],
-                        prior.roi_rf.at(ri),
-                    )
-                    .value;
-                    roi_rf[ri] = roi;
-                    let (bm, bg) = solve_roi_betas(
-                        roi,
-                        self.total_cost_rf[ri],
-                        eta_rf[ri],
-                        &z_g,
-                        &m_sum_g,
-                        self.spec.media_effects_dist,
-                    )?;
-                    beta_rf[ri] = bm;
-                    for gi in 0..g {
-                        beta_grf[gi * r + ri] = bg[gi];
-                    }
-                }
-                PriorType::Coefficient => {
-                    let bm = eval_prior_unconstrained(
-                        position[l.roi_rf.start + ri],
-                        prior.beta_rf.at(ri),
-                    )
-                    .value;
-                    beta_rf[ri] = bm;
-                    let mut total_inc = 0.0;
-                    for gi in 0..g {
-                        let bg = match self.spec.media_effects_dist {
-                            MediaEffectsDist::LogNormal => bm * (eta_rf[ri] * z_g[gi]).exp(),
-                            MediaEffectsDist::Normal => bm + eta_rf[ri] * z_g[gi],
-                        };
-                        beta_grf[gi * r + ri] = bg;
-                        total_inc += bg * m_sum_g[gi];
-                    }
-                    roi_rf[ri] = total_inc / self.total_cost_rf[ri];
-                }
-            }
-        }
+                )
+                .values
+            },
+        )?;
 
         // オーガニック媒体
-        let beta_om: Vec<f64> = (0..o)
-            .map(|oi| {
-                eval_prior_unconstrained(position[l.beta_om.start + oi], prior.beta_om.at(oi)).value
-            })
-            .collect();
-        let eta_om: Vec<f64> = if g > 1 {
-            (0..o)
-                .map(|oi| {
-                    eval_prior_unconstrained(position[l.eta_om.start + oi], prior.eta_om.at(oi))
-                        .value
-                })
-                .collect()
-        } else {
-            vec![0.0; o]
-        };
-        let alpha_om: Vec<f64> = (0..o)
-            .map(|oi| {
-                eval_prior_unconstrained(position[l.alpha_om.start + oi], prior.alpha_om.at(oi))
-                    .value
-            })
-            .collect();
-        let ec_om: Vec<f64> = (0..o)
-            .map(|oi| {
-                eval_prior_unconstrained(position[l.ec_om.start + oi], prior.ec_om.at(oi)).value
-            })
-            .collect();
-        let slope_om: Vec<f64> = (0..o)
-            .map(|oi| match prior.slope_om.at(oi) {
-                Distribution::Deterministic { value } => value,
-                dist => eval_prior_unconstrained(position[l.slope_om.start + oi], dist).value,
-            })
-            .collect();
         let mut beta_gom = vec![0.0; g * o];
         for oi in 0..o {
             for gi in 0..g {
-                let z = if g > 1 {
-                    position[l.z_gom.start + gi * o + oi]
-                } else {
-                    0.0
-                };
+                let z = geo_z(position, &l.z_gom, o, gi, oi);
                 beta_gom[gi * o + oi] = match self.spec.media_effects_dist {
-                    MediaEffectsDist::LogNormal => beta_om[oi] * (eta_om[oi] * z).exp(),
-                    MediaEffectsDist::Normal => beta_om[oi] + eta_om[oi] * z,
+                    MediaEffectsDist::LogNormal => pom.head[oi] * (pom.eta[oi] * z).exp(),
+                    MediaEffectsDist::Normal => pom.head[oi] + pom.eta[oi] * z,
                 };
             }
         }
 
-        let gamma_n: Vec<f64> = position[l.gamma_n.clone()]
-            .iter()
-            .map(|&u| eval_prior_unconstrained(u, prior.gamma_n).value)
-            .collect();
-        let xi_n: Vec<f64> = if g > 1 {
-            position[l.xi_n.clone()]
-                .iter()
-                .map(|&u| eval_prior_unconstrained(u, prior.xi_n).value)
-                .collect()
+        let gamma_n = values(&l.gamma_n, prior.gamma_n);
+        let xi_n = if g > 1 {
+            values(&l.xi_n, prior.xi_n)
         } else {
             vec![0.0; n]
         };
@@ -748,81 +563,343 @@ impl CpuF64Backend {
             gamma_gc,
             sigma,
             roi_m,
-            eta_m,
-            alpha_m,
-            ec_m,
-            slope_m,
+            eta_m: pm.eta,
+            alpha_m: pm.alpha,
+            ec_m: pm.ec,
+            slope_m: pm.slope,
             beta_m,
             beta_gm,
             roi_rf,
-            eta_rf,
-            alpha_rf,
-            ec_rf,
-            slope_rf,
+            eta_rf: prf.eta,
+            alpha_rf: prf.alpha,
+            ec_rf: prf.ec,
+            slope_rf: prf.slope,
             beta_rf,
             beta_grf,
-            beta_om,
-            eta_om,
-            alpha_om,
-            ec_om,
-            slope_om,
+            beta_om: pom.head,
+            eta_om: pom.eta,
+            alpha_om: pom.alpha,
+            ec_om: pom.ec,
+            slope_om: pom.slope,
             beta_gom,
             gamma_n,
             xi_n,
             gamma_gn,
         })
     }
+
+    /// 有料チャネル 1 種別ぶんの `(roi, beta, beta_g[G * n])` を復元する。
+    ///
+    /// `transform(ch, gi)` はチャネル `ch`・地域 `gi` の変換後系列（長さ `T`）を返す。
+    fn constrain_paid_channels(
+        &self,
+        kind: &ChannelKind,
+        pr: &ChannelPriors,
+        position: &[f64],
+        total_cost: &[f64],
+        prior_type: PriorType,
+        transform: impl Fn(usize, usize) -> Vec<f64>,
+    ) -> Result<PaidChannelValues, BackendError> {
+        let g = self.layout.n_geos;
+        let t = self.layout.n_times;
+        let n_ch = kind.head.len();
+        let mut roi = vec![0.0; n_ch];
+        let mut beta = vec![0.0; n_ch];
+        let mut beta_g_all = vec![0.0; g * n_ch];
+        let mut w_g = vec![1.0; g];
+        let mut beta_g = vec![0.0; g];
+        for i in 0..n_ch {
+            let m_sum_g: Vec<f64> = (0..g)
+                .map(|gi| {
+                    let values = transform(i, gi);
+                    (0..t)
+                        .map(|ti| self.revenue_scale_gt[gi * t + ti] * values[ti])
+                        .sum()
+                })
+                .collect();
+            let z_g: Vec<f64> = (0..g)
+                .map(|gi| geo_z(position, kind.z, n_ch, gi, i))
+                .collect();
+            let (_, bm) = solve_channel_betas(
+                pr.head[i],
+                total_cost[i],
+                pr.eta[i],
+                &z_g,
+                &m_sum_g,
+                self.spec.media_effects_dist,
+                prior_type,
+                &mut w_g,
+                &mut beta_g,
+            )?;
+            beta[i] = bm;
+            roi[i] = match prior_type {
+                PriorType::Roi => pr.head[i],
+                PriorType::Coefficient => {
+                    let mut total_inc = 0.0;
+                    for gi in 0..g {
+                        total_inc += beta_g[gi] * m_sum_g[gi];
+                    }
+                    total_inc / total_cost[i]
+                }
+            };
+            for gi in 0..g {
+                beta_g_all[gi * n_ch + i] = beta_g[gi];
+            }
+        }
+        Ok((roi, beta, beta_g_all))
+    }
+
+    fn media_kind(&self) -> ChannelKind<'_> {
+        let (l, p) = (&self.layout, &self.spec.prior);
+        ChannelKind {
+            head: &l.roi_m,
+            eta: &l.eta_m,
+            alpha: &l.alpha_m,
+            ec: &l.ec_m,
+            slope: &l.slope_m,
+            z: &l.z_gm,
+            head_prior: match self.spec.media_prior_type {
+                PriorType::Roi => &p.roi_m,
+                PriorType::Coefficient => &p.beta_m,
+            },
+            eta_prior: &p.eta_m,
+            alpha_prior: &p.alpha_m,
+            ec_prior: &p.ec_m,
+            slope_prior: &p.slope_m,
+        }
+    }
+
+    fn rf_kind(&self) -> ChannelKind<'_> {
+        let (l, p) = (&self.layout, &self.spec.prior);
+        ChannelKind {
+            head: &l.roi_rf,
+            eta: &l.eta_rf,
+            alpha: &l.alpha_rf,
+            ec: &l.ec_rf,
+            slope: &l.slope_rf,
+            z: &l.z_grf,
+            head_prior: match self.spec.rf_prior_type {
+                PriorType::Roi => &p.roi_rf,
+                PriorType::Coefficient => &p.beta_rf,
+            },
+            eta_prior: &p.eta_rf,
+            alpha_prior: &p.alpha_rf,
+            ec_prior: &p.ec_rf,
+            slope_prior: &p.slope_rf,
+        }
+    }
+
+    fn organic_kind(&self) -> ChannelKind<'_> {
+        let (l, p) = (&self.layout, &self.spec.prior);
+        ChannelKind {
+            head: &l.beta_om,
+            eta: &l.eta_om,
+            alpha: &l.alpha_om,
+            ec: &l.ec_om,
+            slope: &l.slope_om,
+            z: &l.z_gom,
+            head_prior: &p.beta_om,
+            eta_prior: &p.eta_om,
+            alpha_prior: &p.alpha_om,
+            ec_prior: &p.ec_om,
+            slope_prior: &p.slope_om,
+        }
+    }
 }
 
-fn solve_roi_betas(
-    roi: f64,
+/// 有料チャネル 1 種別ぶんの `(roi, beta, beta_g[G * n])`。
+type PaidChannelValues = (Vec<f64>, Vec<f64>, Vec<f64>);
+
+/// 地域別標準正規 `z[gi, ch]`。地域が 1 つなら枠がないため 0。
+#[inline]
+fn geo_z(position: &[f64], z: &Range<usize>, n_ch: usize, gi: usize, ch: usize) -> f64 {
+    if z.is_empty() {
+        0.0
+    } else {
+        position[z.start + gi * n_ch + ch]
+    }
+}
+
+/// メディア系チャネル 1 種別（通常メディア・R&F・オーガニック）のパラメータ配置と事前分布。
+///
+/// `head` は ROI 方式なら ROI、係数方式・オーガニックなら係数 `beta`。
+struct ChannelKind<'a> {
+    head: &'a Range<usize>,
+    eta: &'a Range<usize>,
+    alpha: &'a Range<usize>,
+    ec: &'a Range<usize>,
+    slope: &'a Range<usize>,
+    z: &'a Range<usize>,
+    head_prior: &'a PriorParam,
+    eta_prior: &'a PriorParam,
+    alpha_prior: &'a PriorParam,
+    ec_prior: &'a PriorParam,
+    slope_prior: &'a PriorParam,
+}
+
+/// `ChannelKind` 1 種別ぶんの制約空間の値と `dx/du`。
+#[derive(Default)]
+struct ChannelPriors {
+    head: Vec<f64>,
+    head_dx: Vec<f64>,
+    eta: Vec<f64>,
+    eta_dx: Vec<f64>,
+    alpha: Vec<f64>,
+    alpha_dx: Vec<f64>,
+    ec: Vec<f64>,
+    ec_dx: Vec<f64>,
+    slope: Vec<f64>,
+    slope_dx: Vec<f64>,
+}
+
+/// チャネル種別の事前分布（head・eta・alpha・ec・slope の順、続いて `z`）を評価して加算する。
+fn eval_channel_priors(
+    kind: &ChannelKind,
+    g: usize,
+    position: &[f64],
+    logp: &mut f64,
+    grad: &mut [f64],
+    out: &mut ChannelPriors,
+) {
+    let n_ch = kind.head.len();
+    for v in [
+        &mut out.head,
+        &mut out.head_dx,
+        &mut out.eta,
+        &mut out.eta_dx,
+        &mut out.alpha,
+        &mut out.alpha_dx,
+        &mut out.ec,
+        &mut out.ec_dx,
+        &mut out.slope,
+        &mut out.slope_dx,
+    ] {
+        v.resize(n_ch, 0.0);
+    }
+    for i in 0..n_ch {
+        let ev = accumulate_prior(
+            position,
+            kind.head.start + i,
+            kind.head_prior.at(i),
+            logp,
+            grad,
+        );
+        (out.head[i], out.head_dx[i]) = (ev.value, ev.dx_du);
+        (out.eta[i], out.eta_dx[i]) = if g > 1 {
+            let ev = accumulate_prior(
+                position,
+                kind.eta.start + i,
+                kind.eta_prior.at(i),
+                logp,
+                grad,
+            );
+            (ev.value, ev.dx_du)
+        } else {
+            (0.0, 0.0)
+        };
+        let ev = accumulate_prior(
+            position,
+            kind.alpha.start + i,
+            kind.alpha_prior.at(i),
+            logp,
+            grad,
+        );
+        (out.alpha[i], out.alpha_dx[i]) = (ev.value, ev.dx_du);
+        let ev = accumulate_prior(position, kind.ec.start + i, kind.ec_prior.at(i), logp, grad);
+        (out.ec[i], out.ec_dx[i]) = (ev.value, ev.dx_du);
+        let ev = accumulate_prior(
+            position,
+            kind.slope.start + i,
+            kind.slope_prior.at(i),
+            logp,
+            grad,
+        );
+        (out.slope[i], out.slope_dx[i]) = (ev.value, ev.dx_du);
+    }
+    for idx in kind.z.clone() {
+        accumulate_prior(position, idx, STD_NORMAL, logp, grad);
+    }
+}
+
+const STD_NORMAL: Distribution = Distribution::Normal {
+    loc: 0.0,
+    scale: 1.0,
+};
+
+/// 地域別係数 `beta_g`（LogNormal では重み `w_g` も）を求め、`(ROI 分母, beta_m)` を返す。
+///
+/// ROI 方式は `head` を ROI として係数を逆算し、係数方式は `head` をそのまま `beta_m` とする（分母 1）。
+#[allow(clippy::too_many_arguments)]
+fn solve_channel_betas(
+    head: f64,
     total_cost: f64,
     eta: f64,
     z_g: &[f64],
     m_sum_g: &[f64],
     dist: MediaEffectsDist,
-) -> Result<(f64, Vec<f64>), BackendError> {
+    prior_type: PriorType,
+    w_g: &mut [f64],
+    beta_g: &mut [f64],
+) -> Result<(f64, f64), BackendError> {
     let g = m_sum_g.len();
-    let target_inc = roi * total_cost;
-    match dist {
-        MediaEffectsDist::LogNormal => {
-            let mut w_g = vec![1.0; g];
-            let mut denom = 0.0;
+    let check = |d: f64| {
+        if d <= 0.0 || !d.is_finite() {
+            Err(BackendError::NumericalError(
+                "ROI 再パラメータ化の分母が非正または非有限です".into(),
+            ))
+        } else {
+            Ok(d)
+        }
+    };
+    match (prior_type, dist) {
+        (PriorType::Roi, MediaEffectsDist::LogNormal) => {
+            let mut d = 0.0;
             for gi in 0..g {
                 let w = (eta * z_g[gi]).exp();
                 w_g[gi] = w;
-                denom += w * m_sum_g[gi];
+                d += w * m_sum_g[gi];
             }
-            if denom <= 0.0 || !denom.is_finite() {
-                return Err(BackendError::NumericalError(
-                    "ROI 再パラメータ化の分母が非正または非有限です".into(),
-                ));
+            let d = check(d)?;
+            let ratio = head * total_cost / d;
+            for gi in 0..g {
+                beta_g[gi] = ratio * w_g[gi];
             }
-            let ratio = target_inc / denom;
-            let beta_g = w_g.iter().map(|&w| ratio * w).collect();
-            Ok((ratio.ln(), beta_g))
+            Ok((d, ratio.ln()))
         }
-        MediaEffectsDist::Normal => {
-            let mut denom = 0.0;
+        (PriorType::Roi, MediaEffectsDist::Normal) => {
+            let mut d = 0.0;
             let mut z_m_sum = 0.0;
             for gi in 0..g {
-                denom += m_sum_g[gi];
+                d += m_sum_g[gi];
                 z_m_sum += z_g[gi] * m_sum_g[gi];
             }
-            if denom <= 0.0 || !denom.is_finite() {
-                return Err(BackendError::NumericalError(
-                    "ROI 再パラメータ化の分母が非正または非有限です".into(),
-                ));
+            let d = check(d)?;
+            let bm = (head * total_cost - eta * z_m_sum) / d;
+            for gi in 0..g {
+                beta_g[gi] = bm + eta * z_g[gi];
             }
-            let bm = (target_inc - eta * z_m_sum) / denom;
-            let beta_g = z_g.iter().map(|&z| bm + eta * z).collect();
-            Ok((bm, beta_g))
+            Ok((d, bm))
+        }
+        (PriorType::Coefficient, MediaEffectsDist::LogNormal) => {
+            for gi in 0..g {
+                let w = (eta * z_g[gi]).exp();
+                w_g[gi] = w;
+                beta_g[gi] = head * w;
+            }
+            Ok((1.0, head))
+        }
+        (PriorType::Coefficient, MediaEffectsDist::Normal) => {
+            for gi in 0..g {
+                beta_g[gi] = head + eta * z_g[gi];
+            }
+            Ok((1.0, head))
         }
     }
 }
 
+/// チャネル 1 本ぶんの変換結果と係数のキャッシュ（オーガニックは `m_sum_g`・`denom` を使わない）。
 #[derive(Default)]
-struct RoiChannelCache {
+struct ChannelCache {
     h_gt: Vec<f64>,
     dh_dalpha_gt: Vec<f64>,
     dh_dec_gt: Vec<f64>,
@@ -833,7 +910,7 @@ struct RoiChannelCache {
     beta_g: Vec<f64>,
 }
 
-impl RoiChannelCache {
+impl ChannelCache {
     fn resize(&mut self, g: usize, gt: usize, need_slope_grad: bool) {
         self.h_gt.resize(gt, 0.0);
         self.dh_dalpha_gt.resize(gt, 0.0);
@@ -844,31 +921,6 @@ impl RoiChannelCache {
             self.dh_dslope_gt.clear();
         }
         self.m_sum_g.resize(g, 0.0);
-        self.w_g.resize(g, 1.0);
-        self.beta_g.resize(g, 0.0);
-    }
-}
-
-#[derive(Default)]
-struct OrganicChannelCache {
-    h_gt: Vec<f64>,
-    dh_dalpha_gt: Vec<f64>,
-    dh_dec_gt: Vec<f64>,
-    dh_dslope_gt: Vec<f64>,
-    w_g: Vec<f64>,
-    beta_g: Vec<f64>,
-}
-
-impl OrganicChannelCache {
-    fn resize(&mut self, g: usize, gt: usize, need_slope_grad: bool) {
-        self.h_gt.resize(gt, 0.0);
-        self.dh_dalpha_gt.resize(gt, 0.0);
-        self.dh_dec_gt.resize(gt, 0.0);
-        if need_slope_grad {
-            self.dh_dslope_gt.resize(gt, 0.0);
-        } else {
-            self.dh_dslope_gt.clear();
-        }
         self.w_g.resize(g, 1.0);
         self.beta_g.resize(g, 0.0);
     }
@@ -895,38 +947,9 @@ struct EvalScratch {
     sigma_vals: Vec<f64>,
     sigma_dx: Vec<f64>,
 
-    roi_m: Vec<f64>,
-    roi_dx: Vec<f64>,
-    eta_m: Vec<f64>,
-    eta_dx: Vec<f64>,
-    alpha_m: Vec<f64>,
-    alpha_dx: Vec<f64>,
-    ec_m: Vec<f64>,
-    ec_dx: Vec<f64>,
-    slope_m: Vec<f64>,
-    slope_dx: Vec<f64>,
-
-    roi_rf: Vec<f64>,
-    roi_rf_dx: Vec<f64>,
-    eta_rf: Vec<f64>,
-    eta_rf_dx: Vec<f64>,
-    alpha_rf: Vec<f64>,
-    alpha_rf_dx: Vec<f64>,
-    ec_rf: Vec<f64>,
-    ec_rf_dx: Vec<f64>,
-    slope_rf: Vec<f64>,
-    slope_rf_dx: Vec<f64>,
-
-    beta_om: Vec<f64>,
-    beta_om_dx: Vec<f64>,
-    eta_om: Vec<f64>,
-    eta_om_dx: Vec<f64>,
-    alpha_om: Vec<f64>,
-    alpha_om_dx: Vec<f64>,
-    ec_om: Vec<f64>,
-    ec_om_dx: Vec<f64>,
-    slope_om: Vec<f64>,
-    slope_om_dx: Vec<f64>,
+    media: ChannelPriors,
+    rf: ChannelPriors,
+    organic: ChannelPriors,
 
     mu_t: Vec<f64>,
     mu_gt: Vec<f64>,
@@ -947,9 +970,9 @@ struct EvalScratch {
     sc_dec: Vec<f64>,
     sc_dsl: Vec<f64>,
 
-    media_caches: Vec<RoiChannelCache>,
-    rf_caches: Vec<RoiChannelCache>,
-    organic_caches: Vec<OrganicChannelCache>,
+    media_caches: Vec<ChannelCache>,
+    rf_caches: Vec<ChannelCache>,
+    organic_caches: Vec<ChannelCache>,
     z_g_buf: Vec<f64>,
     grad_beta_g: Vec<f64>,
     grad_m_sum_g: Vec<f64>,
@@ -999,10 +1022,6 @@ impl CpuF64Backend {
         let n = l.n_non_media;
         let sigma_len = l.sigma.len();
         let prior = &self.spec.prior;
-        let std_normal = Distribution::Normal {
-            loc: 0.0,
-            scale: 1.0,
-        };
 
         let mut logp = 0.0;
 
@@ -1019,24 +1038,23 @@ impl CpuF64Backend {
                 continue;
             }
             let p_idx = l.tau_g_excl_baseline.start + excl_idx;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.tau_g_excl_baseline);
-            s.tau_g[gi] = ev.value;
-            s.tau_dx[gi] = ev.dx_du;
+            let ev = accumulate_prior(position, p_idx, prior.tau_g_excl_baseline, &mut logp, grad);
+            (s.tau_g[gi], s.tau_dx[gi]) = (ev.value, ev.dx_du);
             s.tau_pos_map[gi] = Some(p_idx);
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
             excl_idx += 1;
         }
 
         s.knot_vals.resize(l.n_knots, 0.0);
         s.knot_dx.resize(l.n_knots, 0.0);
         for k in 0..l.n_knots {
-            let p_idx = l.knot_values.start + k;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.knot_values);
-            s.knot_vals[k] = ev.value;
-            s.knot_dx[k] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
+            let ev = accumulate_prior(
+                position,
+                l.knot_values.start + k,
+                prior.knot_values,
+                &mut logp,
+                grad,
+            );
+            (s.knot_vals[k], s.knot_dx[k]) = (ev.value, ev.dx_du);
         }
 
         s.gamma_c.resize(c, 0.0);
@@ -1044,40 +1062,31 @@ impl CpuF64Backend {
         s.xi_c.resize(c, 0.0);
         s.xi_c_dx.resize(c, 0.0);
         for ci in 0..c {
-            let p_idx = l.gamma_c.start + ci;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_c);
-            s.gamma_c[ci] = ev.value;
-            s.gamma_dx[ci] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
-
-            if g > 1 {
-                let x_idx = l.xi_c.start + ci;
-                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_c);
-                s.xi_c[ci] = ev_x.value;
-                s.xi_c_dx[ci] = ev_x.dx_du;
-                logp += ev_x.logp_plus_logjac;
-                grad[x_idx] += ev_x.d_logp_du;
+            let ev = accumulate_prior(
+                position,
+                l.gamma_c.start + ci,
+                prior.gamma_c,
+                &mut logp,
+                grad,
+            );
+            (s.gamma_c[ci], s.gamma_dx[ci]) = (ev.value, ev.dx_du);
+            (s.xi_c[ci], s.xi_c_dx[ci]) = if g > 1 {
+                let ev = accumulate_prior(position, l.xi_c.start + ci, prior.xi_c, &mut logp, grad);
+                (ev.value, ev.dx_du)
             } else {
-                s.xi_c[ci] = 0.0;
-                s.xi_c_dx[ci] = 0.0;
-            }
+                (0.0, 0.0)
+            };
         }
         s.gamma_gc.resize(g * c, 0.0);
-        if c > 0 {
-            for gi in 0..g {
-                for ci in 0..c {
-                    if g > 1 {
-                        let z_idx = l.z_gc.start + gi * c + ci;
-                        let z = position[z_idx];
-                        let ev_z = eval_prior_unconstrained(z, std_normal);
-                        logp += ev_z.logp_plus_logjac;
-                        grad[z_idx] += ev_z.d_logp_du;
-                        s.gamma_gc[gi * c + ci] = s.gamma_c[ci] + s.xi_c[ci] * z;
-                    } else {
-                        s.gamma_gc[gi * c + ci] = s.gamma_c[ci];
-                    }
-                }
+        for gi in 0..g {
+            for ci in 0..c {
+                s.gamma_gc[gi * c + ci] = if g > 1 {
+                    let z_idx = l.z_gc.start + gi * c + ci;
+                    accumulate_prior(position, z_idx, STD_NORMAL, &mut logp, grad);
+                    s.gamma_c[ci] + s.xi_c[ci] * position[z_idx]
+                } else {
+                    s.gamma_c[ci]
+                };
             }
         }
 
@@ -1086,260 +1095,48 @@ impl CpuF64Backend {
         s.xi_n.resize(n, 0.0);
         s.xi_n_dx.resize(n, 0.0);
         for ni in 0..n {
-            let p_idx = l.gamma_n.start + ni;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_n);
-            s.gamma_n[ni] = ev.value;
-            s.gamma_n_dx[ni] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
-
-            if g > 1 {
-                let x_idx = l.xi_n.start + ni;
-                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_n);
-                s.xi_n[ni] = ev_x.value;
-                s.xi_n_dx[ni] = ev_x.dx_du;
-                logp += ev_x.logp_plus_logjac;
-                grad[x_idx] += ev_x.d_logp_du;
+            let ev = accumulate_prior(
+                position,
+                l.gamma_n.start + ni,
+                prior.gamma_n,
+                &mut logp,
+                grad,
+            );
+            (s.gamma_n[ni], s.gamma_n_dx[ni]) = (ev.value, ev.dx_du);
+            (s.xi_n[ni], s.xi_n_dx[ni]) = if g > 1 {
+                let ev = accumulate_prior(position, l.xi_n.start + ni, prior.xi_n, &mut logp, grad);
+                (ev.value, ev.dx_du)
             } else {
-                s.xi_n[ni] = 0.0;
-                s.xi_n_dx[ni] = 0.0;
-            }
+                (0.0, 0.0)
+            };
         }
         s.gamma_gn.resize(g * n, 0.0);
-        if n > 0 {
-            for gi in 0..g {
-                for ni in 0..n {
-                    if g > 1 {
-                        let z_idx = l.z_gn.start + gi * n + ni;
-                        let z = position[z_idx];
-                        let ev_z = eval_prior_unconstrained(z, std_normal);
-                        logp += ev_z.logp_plus_logjac;
-                        grad[z_idx] += ev_z.d_logp_du;
-                        s.gamma_gn[gi * n + ni] = s.gamma_n[ni] + s.xi_n[ni] * z;
-                    } else {
-                        s.gamma_gn[gi * n + ni] = s.gamma_n[ni];
-                    }
-                }
+        for gi in 0..g {
+            for ni in 0..n {
+                s.gamma_gn[gi * n + ni] = if g > 1 {
+                    let z_idx = l.z_gn.start + gi * n + ni;
+                    accumulate_prior(position, z_idx, STD_NORMAL, &mut logp, grad);
+                    s.gamma_n[ni] + s.xi_n[ni] * position[z_idx]
+                } else {
+                    s.gamma_n[ni]
+                };
             }
         }
 
         s.sigma_vals.resize(sigma_len, 0.0);
         s.sigma_dx.resize(sigma_len, 0.0);
         for si in 0..sigma_len {
-            let p_idx = l.sigma.start + si;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.sigma);
-            s.sigma_vals[si] = ev.value;
-            s.sigma_dx[si] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
+            let ev = accumulate_prior(position, l.sigma.start + si, prior.sigma, &mut logp, grad);
+            (s.sigma_vals[si], s.sigma_dx[si]) = (ev.value, ev.dx_du);
         }
 
-        // 通常メディア事前分布
-        s.roi_m.resize(m, 0.0);
-        s.roi_dx.resize(m, 0.0);
-        s.eta_m.resize(m, 0.0);
-        s.eta_dx.resize(m, 0.0);
-        s.alpha_m.resize(m, 0.0);
-        s.alpha_dx.resize(m, 0.0);
-        s.ec_m.resize(m, 0.0);
-        s.ec_dx.resize(m, 0.0);
-        s.slope_m.resize(m, 0.0);
-        s.slope_dx.resize(m, 0.0);
-        let slope_m_fixed = prior.slope_m.is_all_deterministic();
-
-        for mi in 0..m {
-            let head_dist = match self.spec.media_prior_type {
-                PriorType::Roi => prior.roi_m.at(mi),
-                PriorType::Coefficient => prior.beta_m.at(mi),
-            };
-            let ev = eval_prior_unconstrained(position[l.roi_m.start + mi], head_dist);
-            s.roi_m[mi] = ev.value;
-            s.roi_dx[mi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.roi_m.start + mi] += ev.d_logp_du;
-
-            if g > 1 {
-                let ev = eval_prior_unconstrained(position[l.eta_m.start + mi], prior.eta_m.at(mi));
-                s.eta_m[mi] = ev.value;
-                s.eta_dx[mi] = ev.dx_du;
-                logp += ev.logp_plus_logjac;
-                grad[l.eta_m.start + mi] += ev.d_logp_du;
-            } else {
-                s.eta_m[mi] = 0.0;
-                s.eta_dx[mi] = 0.0;
-            }
-            let ev = eval_prior_unconstrained(position[l.alpha_m.start + mi], prior.alpha_m.at(mi));
-            s.alpha_m[mi] = ev.value;
-            s.alpha_dx[mi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.alpha_m.start + mi] += ev.d_logp_du;
-
-            let ev = eval_prior_unconstrained(position[l.ec_m.start + mi], prior.ec_m.at(mi));
-            s.ec_m[mi] = ev.value;
-            s.ec_dx[mi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.ec_m.start + mi] += ev.d_logp_du;
-
-            match prior.slope_m.at(mi) {
-                Distribution::Deterministic { value } => {
-                    s.slope_m[mi] = value;
-                    s.slope_dx[mi] = 0.0;
-                }
-                dist => {
-                    let ev = eval_prior_unconstrained(position[l.slope_m.start + mi], dist);
-                    s.slope_m[mi] = ev.value;
-                    s.slope_dx[mi] = ev.dx_du;
-                    logp += ev.logp_plus_logjac;
-                    grad[l.slope_m.start + mi] += ev.d_logp_du;
-                }
-            }
-        }
-        if g > 1 {
-            for idx in 0..(g * m) {
-                let p_idx = l.z_gm.start + idx;
-                let ev = eval_prior_unconstrained(position[p_idx], std_normal);
-                logp += ev.logp_plus_logjac;
-                grad[p_idx] += ev.d_logp_du;
-            }
-        }
-
-        // R&F 事前分布
-        s.roi_rf.resize(r, 0.0);
-        s.roi_rf_dx.resize(r, 0.0);
-        s.eta_rf.resize(r, 0.0);
-        s.eta_rf_dx.resize(r, 0.0);
-        s.alpha_rf.resize(r, 0.0);
-        s.alpha_rf_dx.resize(r, 0.0);
-        s.ec_rf.resize(r, 0.0);
-        s.ec_rf_dx.resize(r, 0.0);
-        s.slope_rf.resize(r, 0.0);
-        s.slope_rf_dx.resize(r, 0.0);
-        let slope_rf_fixed = prior.slope_rf.is_all_deterministic();
-
-        for ri in 0..r {
-            let head_dist = match self.spec.rf_prior_type {
-                PriorType::Roi => prior.roi_rf.at(ri),
-                PriorType::Coefficient => prior.beta_rf.at(ri),
-            };
-            let ev = eval_prior_unconstrained(position[l.roi_rf.start + ri], head_dist);
-            s.roi_rf[ri] = ev.value;
-            s.roi_rf_dx[ri] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.roi_rf.start + ri] += ev.d_logp_du;
-
-            if g > 1 {
-                let ev =
-                    eval_prior_unconstrained(position[l.eta_rf.start + ri], prior.eta_rf.at(ri));
-                s.eta_rf[ri] = ev.value;
-                s.eta_rf_dx[ri] = ev.dx_du;
-                logp += ev.logp_plus_logjac;
-                grad[l.eta_rf.start + ri] += ev.d_logp_du;
-            } else {
-                s.eta_rf[ri] = 0.0;
-                s.eta_rf_dx[ri] = 0.0;
-            }
-            let ev =
-                eval_prior_unconstrained(position[l.alpha_rf.start + ri], prior.alpha_rf.at(ri));
-            s.alpha_rf[ri] = ev.value;
-            s.alpha_rf_dx[ri] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.alpha_rf.start + ri] += ev.d_logp_du;
-
-            let ev = eval_prior_unconstrained(position[l.ec_rf.start + ri], prior.ec_rf.at(ri));
-            s.ec_rf[ri] = ev.value;
-            s.ec_rf_dx[ri] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.ec_rf.start + ri] += ev.d_logp_du;
-
-            match prior.slope_rf.at(ri) {
-                Distribution::Deterministic { value } => {
-                    s.slope_rf[ri] = value;
-                    s.slope_rf_dx[ri] = 0.0;
-                }
-                dist => {
-                    let ev = eval_prior_unconstrained(position[l.slope_rf.start + ri], dist);
-                    s.slope_rf[ri] = ev.value;
-                    s.slope_rf_dx[ri] = ev.dx_du;
-                    logp += ev.logp_plus_logjac;
-                    grad[l.slope_rf.start + ri] += ev.d_logp_du;
-                }
-            }
-        }
-        if g > 1 {
-            for idx in 0..(g * r) {
-                let p_idx = l.z_grf.start + idx;
-                let ev = eval_prior_unconstrained(position[p_idx], std_normal);
-                logp += ev.logp_plus_logjac;
-                grad[p_idx] += ev.d_logp_du;
-            }
-        }
-
-        // オーガニック媒体事前分布
-        s.beta_om.resize(o, 0.0);
-        s.beta_om_dx.resize(o, 0.0);
-        s.eta_om.resize(o, 0.0);
-        s.eta_om_dx.resize(o, 0.0);
-        s.alpha_om.resize(o, 0.0);
-        s.alpha_om_dx.resize(o, 0.0);
-        s.ec_om.resize(o, 0.0);
-        s.ec_om_dx.resize(o, 0.0);
-        s.slope_om.resize(o, 0.0);
-        s.slope_om_dx.resize(o, 0.0);
-        let slope_om_fixed = prior.slope_om.is_all_deterministic();
-
-        for oi in 0..o {
-            let ev = eval_prior_unconstrained(position[l.beta_om.start + oi], prior.beta_om.at(oi));
-            s.beta_om[oi] = ev.value;
-            s.beta_om_dx[oi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.beta_om.start + oi] += ev.d_logp_du;
-
-            if g > 1 {
-                let ev =
-                    eval_prior_unconstrained(position[l.eta_om.start + oi], prior.eta_om.at(oi));
-                s.eta_om[oi] = ev.value;
-                s.eta_om_dx[oi] = ev.dx_du;
-                logp += ev.logp_plus_logjac;
-                grad[l.eta_om.start + oi] += ev.d_logp_du;
-            } else {
-                s.eta_om[oi] = 0.0;
-                s.eta_om_dx[oi] = 0.0;
-            }
-            let ev =
-                eval_prior_unconstrained(position[l.alpha_om.start + oi], prior.alpha_om.at(oi));
-            s.alpha_om[oi] = ev.value;
-            s.alpha_om_dx[oi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.alpha_om.start + oi] += ev.d_logp_du;
-
-            let ev = eval_prior_unconstrained(position[l.ec_om.start + oi], prior.ec_om.at(oi));
-            s.ec_om[oi] = ev.value;
-            s.ec_om_dx[oi] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[l.ec_om.start + oi] += ev.d_logp_du;
-
-            match prior.slope_om.at(oi) {
-                Distribution::Deterministic { value } => {
-                    s.slope_om[oi] = value;
-                    s.slope_om_dx[oi] = 0.0;
-                }
-                dist => {
-                    let ev = eval_prior_unconstrained(position[l.slope_om.start + oi], dist);
-                    s.slope_om[oi] = ev.value;
-                    s.slope_om_dx[oi] = ev.dx_du;
-                    logp += ev.logp_plus_logjac;
-                    grad[l.slope_om.start + oi] += ev.d_logp_du;
-                }
-            }
-        }
-        if g > 1 {
-            for idx in 0..(g * o) {
-                let p_idx = l.z_gom.start + idx;
-                let ev = eval_prior_unconstrained(position[p_idx], std_normal);
-                logp += ev.logp_plus_logjac;
-                grad[p_idx] += ev.d_logp_du;
-            }
-        }
+        // メディア系チャネルの事前分布
+        let media_kind = self.media_kind();
+        let rf_kind = self.rf_kind();
+        let organic_kind = self.organic_kind();
+        eval_channel_priors(&media_kind, g, position, &mut logp, grad, &mut s.media);
+        eval_channel_priors(&rf_kind, g, position, &mut logp, grad, &mut s.rf);
+        eval_channel_priors(&organic_kind, g, position, &mut logp, grad, &mut s.organic);
 
         // 2. 期待値 mu_{g,t} の順伝播（切片 + 統制変数 + 非メディア施策）
         s.mu_t.resize(t, 0.0);
@@ -1352,41 +1149,20 @@ impl CpuF64Backend {
             for ti in 0..t {
                 let idx = gi * t + ti;
                 let mut val = tau_gi + s.mu_t[ti];
-                if c > 0 {
-                    let base = idx * c;
-                    for ci in 0..c {
-                        val += s.gamma_gc[gc_base + ci] * self.controls_scaled[base + ci];
-                    }
+                let base = idx * c;
+                for ci in 0..c {
+                    val += s.gamma_gc[gc_base + ci] * self.controls_scaled[base + ci];
                 }
-                if n > 0 {
-                    let base = idx * n;
-                    for ni in 0..n {
-                        val += s.gamma_gn[gn_base + ni] * self.non_media_scaled[base + ni];
-                    }
+                let base = idx * n;
+                for ni in 0..n {
+                    val += s.gamma_gn[gn_base + ni] * self.non_media_scaled[base + ni];
                 }
                 s.mu_gt[idx] = val;
             }
         }
 
         // 1D 変換用スクラッチ領域を最大時系列長に合わせる
-        let max_tm = [
-            self.media_series
-                .first()
-                .and_then(|gv| gv.first())
-                .map_or(0, Vec::len),
-            self.reach_series
-                .first()
-                .and_then(|gv| gv.first())
-                .map_or(0, Vec::len),
-            self.organic_series
-                .first()
-                .and_then(|gv| gv.first())
-                .map_or(0, Vec::len),
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(t)
-        .max(t);
+        let max_tm = self.n_media_times;
         let lag_len = self.spec.max_lag + 1;
         if s.w_buf.len() < lag_len {
             s.w_buf.resize(lag_len, 0.0);
@@ -1400,11 +1176,11 @@ impl CpuF64Backend {
         s.z_g_buf.resize(g, 0.0);
 
         // 通常メディア順伝播（チャネル単位で重みを 1 回計算し、融合ゼロアロケーション変換を使用）
-        let need_slope_grad_m = !slope_m_fixed;
-        s.media_caches.resize_with(m, RoiChannelCache::default);
+        let need_slope_grad_m = !media_kind.slope.is_empty();
+        s.media_caches.resize_with(m, ChannelCache::default);
         for mi in 0..m {
             adstock_weights_and_grad_into(
-                s.alpha_m[mi],
+                s.media.alpha[mi],
                 self.spec.max_lag,
                 self.spec.adstock_decay_type,
                 &mut s.w_buf,
@@ -1426,8 +1202,8 @@ impl CpuF64Backend {
                     t,
                     &s.w_buf,
                     &s.dw_buf,
-                    s.ec_m[mi],
-                    s.slope_m[mi],
+                    s.media.ec[mi],
+                    s.media.slope[mi],
                     self.spec.max_lag,
                     self.spec.hill_before_adstock,
                     need_slope_grad_m,
@@ -1445,20 +1221,18 @@ impl CpuF64Backend {
                     s_g += self.revenue_scale_gt[idx] * cache.h_gt[idx];
                 }
                 cache.m_sum_g[gi] = s_g;
-                s.z_g_buf[gi] = if g > 1 {
-                    position[l.z_gm.start + gi * m + mi]
-                } else {
-                    0.0
-                };
+                s.z_g_buf[gi] = geo_z(position, &l.z_gm, m, gi, mi);
             }
-            populate_paid_channel_cache(
-                cache,
-                s.roi_m[mi],
+            (cache.denom, _) = solve_channel_betas(
+                s.media.head[mi],
                 self.total_cost_m[mi],
-                s.eta_m[mi],
+                s.media.eta[mi],
                 &s.z_g_buf,
+                &cache.m_sum_g,
                 self.spec.media_effects_dist,
                 self.spec.media_prior_type,
+                &mut cache.w_g,
+                &mut cache.beta_g,
             )?;
             for gi in 0..g {
                 let bg = cache.beta_g[gi];
@@ -1471,11 +1245,11 @@ impl CpuF64Backend {
         }
 
         // R&F チャネル順伝播（チャネル単位の重み再利用 + ゼロアロケーション変換）
-        let need_slope_grad_rf = !slope_rf_fixed;
-        s.rf_caches.resize_with(r, RoiChannelCache::default);
+        let need_slope_grad_rf = !rf_kind.slope.is_empty();
+        s.rf_caches.resize_with(r, ChannelCache::default);
         for ri in 0..r {
             adstock_weights_and_grad_into(
-                s.alpha_rf[ri],
+                s.rf.alpha[ri],
                 self.spec.max_lag,
                 self.spec.adstock_decay_type,
                 &mut s.w_buf,
@@ -1498,8 +1272,8 @@ impl CpuF64Backend {
                     t,
                     &s.w_buf,
                     &s.dw_buf,
-                    s.ec_rf[ri],
-                    s.slope_rf[ri],
+                    s.rf.ec[ri],
+                    s.rf.slope[ri],
                     self.spec.max_lag,
                     need_slope_grad_rf,
                     &mut cache.h_gt[row_start..row_end],
@@ -1516,20 +1290,18 @@ impl CpuF64Backend {
                     s_g += self.revenue_scale_gt[idx] * cache.h_gt[idx];
                 }
                 cache.m_sum_g[gi] = s_g;
-                s.z_g_buf[gi] = if g > 1 {
-                    position[l.z_grf.start + gi * r + ri]
-                } else {
-                    0.0
-                };
+                s.z_g_buf[gi] = geo_z(position, &l.z_grf, r, gi, ri);
             }
-            populate_paid_channel_cache(
-                cache,
-                s.roi_rf[ri],
+            (cache.denom, _) = solve_channel_betas(
+                s.rf.head[ri],
                 self.total_cost_rf[ri],
-                s.eta_rf[ri],
+                s.rf.eta[ri],
                 &s.z_g_buf,
+                &cache.m_sum_g,
                 self.spec.media_effects_dist,
                 self.spec.rf_prior_type,
+                &mut cache.w_g,
+                &mut cache.beta_g,
             )?;
             for gi in 0..g {
                 let bg = cache.beta_g[gi];
@@ -1542,12 +1314,11 @@ impl CpuF64Backend {
         }
 
         // オーガニック媒体順伝播（チャネル単位の重み再利用 + ゼロアロケーション変換）
-        let need_slope_grad_om = !slope_om_fixed;
-        s.organic_caches
-            .resize_with(o, OrganicChannelCache::default);
+        let need_slope_grad_om = !organic_kind.slope.is_empty();
+        s.organic_caches.resize_with(o, ChannelCache::default);
         for oi in 0..o {
             adstock_weights_and_grad_into(
-                s.alpha_om[oi],
+                s.organic.alpha[oi],
                 self.spec.max_lag,
                 self.spec.adstock_decay_type,
                 &mut s.w_buf,
@@ -1569,8 +1340,8 @@ impl CpuF64Backend {
                     t,
                     &s.w_buf,
                     &s.dw_buf,
-                    s.ec_om[oi],
-                    s.slope_om[oi],
+                    s.organic.ec[oi],
+                    s.organic.slope[oi],
                     self.spec.max_lag,
                     self.spec.hill_before_adstock,
                     need_slope_grad_om,
@@ -1582,17 +1353,13 @@ impl CpuF64Backend {
                     &mut s.sc_dec,
                     &mut s.sc_dsl,
                 );
-                let z = if g > 1 {
-                    position[l.z_gom.start + gi * o + oi]
-                } else {
-                    0.0
-                };
+                let z = geo_z(position, &l.z_gom, o, gi, oi);
                 let (w, bg) = match self.spec.media_effects_dist {
                     MediaEffectsDist::LogNormal => {
-                        let w = (s.eta_om[oi] * z).exp();
-                        (w, s.beta_om[oi] * w)
+                        let w = (s.organic.eta[oi] * z).exp();
+                        (w, s.organic.head[oi] * w)
                     }
-                    MediaEffectsDist::Normal => (1.0, s.beta_om[oi] + s.eta_om[oi] * z),
+                    MediaEffectsDist::Normal => (1.0, s.organic.head[oi] + s.organic.eta[oi] * z),
                 };
                 cache.w_g[gi] = w;
                 cache.beta_g[gi] = bg;
@@ -1671,17 +1438,13 @@ impl CpuF64Backend {
                 let g_gt = s.grad_mu_gt[idx];
                 sum_tau += g_gt;
                 s.grad_mu_t[ti] += g_gt;
-                if c > 0 {
-                    let base = idx * c;
-                    for ci in 0..c {
-                        s.sum_gc[ci] += g_gt * self.controls_scaled[base + ci];
-                    }
+                let base = idx * c;
+                for ci in 0..c {
+                    s.sum_gc[ci] += g_gt * self.controls_scaled[base + ci];
                 }
-                if n > 0 {
-                    let base = idx * n;
-                    for ni in 0..n {
-                        s.sum_gn[ni] += g_gt * self.non_media_scaled[base + ni];
-                    }
+                let base = idx * n;
+                for ni in 0..n {
+                    s.sum_gn[ni] += g_gt * self.non_media_scaled[base + ni];
                 }
             }
             if let Some(p_idx) = s.tau_pos_map[gi] {
@@ -1727,88 +1490,41 @@ impl CpuF64Backend {
         s.grad_beta_g.resize(g, 0.0);
         s.grad_m_sum_g.resize(g, 0.0);
 
-        // 通常メディア逆伝播
-        for (mi, ch) in s.media_caches.iter().enumerate() {
-            backprop_paid_channel(
-                ch,
-                g,
-                t,
-                m,
-                mi,
-                s.roi_m[mi],
-                s.roi_dx[mi],
-                self.total_cost_m[mi],
-                s.eta_m[mi],
-                s.eta_dx[mi],
-                s.alpha_dx[mi],
-                s.ec_dx[mi],
-                s.slope_dx[mi],
-                slope_m_fixed,
-                l.roi_m.start + mi,
-                if g > 1 {
-                    Some(l.eta_m.start + mi)
-                } else {
-                    None
-                },
-                l.alpha_m.start + mi,
-                l.ec_m.start + mi,
-                if slope_m_fixed {
-                    None
-                } else {
-                    Some(l.slope_m.start + mi)
-                },
-                if g > 1 { Some(l.z_gm.start) } else { None },
-                self.spec.media_effects_dist,
+        // 有料チャネル（通常メディア・R&F）逆伝播
+        for (kind, pr, caches, total_cost, prior_type) in [
+            (
+                &media_kind,
+                &s.media,
+                &s.media_caches,
+                &self.total_cost_m,
                 self.spec.media_prior_type,
-                &self.revenue_scale_gt,
-                &s.grad_mu_gt,
-                position,
-                grad,
-                &mut s.grad_beta_g,
-                &mut s.grad_m_sum_g,
-            );
-        }
-
-        // R&F チャネル逆伝播
-        for (ri, ch) in s.rf_caches.iter().enumerate() {
-            backprop_paid_channel(
-                ch,
-                g,
-                t,
-                r,
-                ri,
-                s.roi_rf[ri],
-                s.roi_rf_dx[ri],
-                self.total_cost_rf[ri],
-                s.eta_rf[ri],
-                s.eta_rf_dx[ri],
-                s.alpha_rf_dx[ri],
-                s.ec_rf_dx[ri],
-                s.slope_rf_dx[ri],
-                slope_rf_fixed,
-                l.roi_rf.start + ri,
-                if g > 1 {
-                    Some(l.eta_rf.start + ri)
-                } else {
-                    None
-                },
-                l.alpha_rf.start + ri,
-                l.ec_rf.start + ri,
-                if slope_rf_fixed {
-                    None
-                } else {
-                    Some(l.slope_rf.start + ri)
-                },
-                if g > 1 { Some(l.z_grf.start) } else { None },
-                self.spec.media_effects_dist,
+            ),
+            (
+                &rf_kind,
+                &s.rf,
+                &s.rf_caches,
+                &self.total_cost_rf,
                 self.spec.rf_prior_type,
-                &self.revenue_scale_gt,
-                &s.grad_mu_gt,
-                position,
-                grad,
-                &mut s.grad_beta_g,
-                &mut s.grad_m_sum_g,
-            );
+            ),
+        ] {
+            for (i, ch) in caches.iter().enumerate() {
+                backprop_paid_channel(
+                    ch,
+                    kind,
+                    pr,
+                    i,
+                    t,
+                    total_cost[i],
+                    self.spec.media_effects_dist,
+                    prior_type,
+                    &self.revenue_scale_gt,
+                    &s.grad_mu_gt,
+                    position,
+                    grad,
+                    &mut s.grad_beta_g,
+                    &mut s.grad_m_sum_g,
+                );
+            }
         }
 
         // オーガニック媒体逆伝播
@@ -1829,7 +1545,7 @@ impl CpuF64Backend {
                     let d_h = g_gt * bg;
                     g_alpha += d_h * ch.dh_dalpha_gt[idx];
                     g_ec += d_h * ch.dh_dec_gt[idx];
-                    if !slope_om_fixed {
+                    if need_slope_grad_om {
                         g_slope += d_h * ch.dh_dslope_gt[idx];
                     }
                 }
@@ -1841,7 +1557,7 @@ impl CpuF64Backend {
                             let z = position[z_idx];
                             let d_log_w = grad_bg * bg;
                             g_eta += d_log_w * z;
-                            grad[z_idx] += d_log_w * s.eta_om[oi];
+                            grad[z_idx] += d_log_w * s.organic.eta[oi];
                         }
                     }
                     MediaEffectsDist::Normal => {
@@ -1850,20 +1566,20 @@ impl CpuF64Backend {
                             let z_idx = l.z_gom.start + gi * o + oi;
                             let z = position[z_idx];
                             g_eta += grad_bg * z;
-                            grad[z_idx] += grad_bg * s.eta_om[oi];
+                            grad[z_idx] += grad_bg * s.organic.eta[oi];
                         }
                     }
                 }
             }
 
-            grad[l.beta_om.start + oi] += g_beta * s.beta_om_dx[oi];
+            grad[l.beta_om.start + oi] += g_beta * s.organic.head_dx[oi];
             if g > 1 {
-                grad[l.eta_om.start + oi] += g_eta * s.eta_om_dx[oi];
+                grad[l.eta_om.start + oi] += g_eta * s.organic.eta_dx[oi];
             }
-            grad[l.alpha_om.start + oi] += g_alpha * s.alpha_om_dx[oi];
-            grad[l.ec_om.start + oi] += g_ec * s.ec_om_dx[oi];
-            if !slope_om_fixed {
-                grad[l.slope_om.start + oi] += g_slope * s.slope_om_dx[oi];
+            grad[l.alpha_om.start + oi] += g_alpha * s.organic.alpha_dx[oi];
+            grad[l.ec_om.start + oi] += g_ec * s.organic.ec_dx[oi];
+            if need_slope_grad_om {
+                grad[l.slope_om.start + oi] += g_slope * s.organic.slope_dx[oi];
             }
         }
 
@@ -1878,101 +1594,13 @@ impl CpuF64Backend {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn populate_paid_channel_cache(
-    cache: &mut RoiChannelCache,
-    head_param: f64,
-    total_cost: f64,
-    eta: f64,
-    z_g: &[f64],
-    dist: MediaEffectsDist,
-    prior_type: PriorType,
-) -> Result<(), BackendError> {
-    let g = cache.m_sum_g.len();
-    cache.denom = 1.0;
-
-    match prior_type {
-        PriorType::Roi => {
-            let target_inc = head_param * total_cost;
-            match dist {
-                MediaEffectsDist::LogNormal => {
-                    let mut d = 0.0;
-                    for gi in 0..g {
-                        let w = (eta * z_g[gi]).exp();
-                        cache.w_g[gi] = w;
-                        d += w * cache.m_sum_g[gi];
-                    }
-                    if d <= 0.0 || !d.is_finite() {
-                        return Err(BackendError::NumericalError(
-                            "ROI 再パラメータ化の分母が非正または非有限です".into(),
-                        ));
-                    }
-                    cache.denom = d;
-                    let ratio = target_inc / d;
-                    for gi in 0..g {
-                        cache.beta_g[gi] = ratio * cache.w_g[gi];
-                    }
-                }
-                MediaEffectsDist::Normal => {
-                    let mut d = 0.0;
-                    let mut z_m_sum = 0.0;
-                    for gi in 0..g {
-                        d += cache.m_sum_g[gi];
-                        z_m_sum += z_g[gi] * cache.m_sum_g[gi];
-                    }
-                    if d <= 0.0 || !d.is_finite() {
-                        return Err(BackendError::NumericalError(
-                            "ROI 再パラメータ化の分母が非正または非有限です".into(),
-                        ));
-                    }
-                    cache.denom = d;
-                    let bm = (target_inc - eta * z_m_sum) / d;
-                    for gi in 0..g {
-                        cache.beta_g[gi] = bm + eta * z_g[gi];
-                    }
-                }
-            }
-        }
-        PriorType::Coefficient => match dist {
-            MediaEffectsDist::LogNormal => {
-                for gi in 0..g {
-                    let w = (eta * z_g[gi]).exp();
-                    cache.w_g[gi] = w;
-                    cache.beta_g[gi] = head_param * w;
-                }
-            }
-            MediaEffectsDist::Normal => {
-                for gi in 0..g {
-                    cache.beta_g[gi] = head_param + eta * z_g[gi];
-                }
-            }
-        },
-    }
-
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 fn backprop_paid_channel(
-    ch: &RoiChannelCache,
-    g: usize,
-    t: usize,
-    n_ch: usize,
+    ch: &ChannelCache,
+    kind: &ChannelKind,
+    pr: &ChannelPriors,
     ch_idx: usize,
-    head_param: f64,
-    head_dx: f64,
+    t: usize,
     total_cost: f64,
-    eta: f64,
-    eta_dx: f64,
-    alpha_dx: f64,
-    ec_dx: f64,
-    slope_dx: f64,
-    slope_fixed: bool,
-    head_pos: usize,
-    eta_pos: Option<usize>,
-    alpha_pos: usize,
-    ec_pos: usize,
-    slope_pos: Option<usize>,
-    z_base: Option<usize>,
     dist: MediaEffectsDist,
     prior_type: PriorType,
     revenue_scale_gt: &[f64],
@@ -1982,6 +1610,12 @@ fn backprop_paid_channel(
     grad_beta_g: &mut [f64],
     grad_m_sum_g: &mut [f64],
 ) {
+    let g = ch.m_sum_g.len();
+    let n_ch = kind.head.len();
+    let head_param = pr.head[ch_idx];
+    let eta = pr.eta[ch_idx];
+    let slope_fixed = kind.slope.is_empty();
+    let z_base = (!kind.z.is_empty()).then_some(kind.z.start);
     for gi in 0..g {
         let mut acc = 0.0;
         for ti in 0..t {
@@ -2067,9 +1701,9 @@ fn backprop_paid_channel(
         },
     }
 
-    grad[head_pos] += grad_head * head_dx;
-    if let Some(ep) = eta_pos {
-        grad[ep] += grad_eta * eta_dx;
+    grad[kind.head.start + ch_idx] += grad_head * pr.head_dx[ch_idx];
+    if !kind.eta.is_empty() {
+        grad[kind.eta.start + ch_idx] += grad_eta * pr.eta_dx[ch_idx];
     }
 
     let mut g_alpha = 0.0;
@@ -2089,9 +1723,9 @@ fn backprop_paid_channel(
         }
     }
 
-    grad[alpha_pos] += g_alpha * alpha_dx;
-    grad[ec_pos] += g_ec * ec_dx;
-    if let Some(sp) = slope_pos {
-        grad[sp] += g_slope * slope_dx;
+    grad[kind.alpha.start + ch_idx] += g_alpha * pr.alpha_dx[ch_idx];
+    grad[kind.ec.start + ch_idx] += g_ec * pr.ec_dx[ch_idx];
+    if !slope_fixed {
+        grad[kind.slope.start + ch_idx] += g_slope * pr.slope_dx[ch_idx];
     }
 }

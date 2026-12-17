@@ -8,12 +8,11 @@ use std::sync::Mutex;
 
 use bytemuck::{Pod, Zeroable};
 use meridian_backend::{
-    BackendError, CpuF64Backend, LogPosteriorBackend, bijector::eval_prior_unconstrained,
+    BackendError, CpuF64Backend, LogPosteriorBackend,
+    bijector::{accumulate_prior, eval_prior_unconstrained},
 };
-use meridian_data::{InputData, ScaledInputData};
-use meridian_model::{
-    Distribution, KnotBasis, MediaEffectsDist, ModelSpec, adstock_weights_and_grad_into,
-};
+use meridian_data::InputData;
+use meridian_model::{Distribution, MediaEffectsDist, ModelSpec, adstock_weights_and_grad_into};
 use wgpu::util::DeviceExt;
 
 use crate::GpuError;
@@ -141,13 +140,7 @@ struct GpuComputeState {
 /// `wgpu`（Metal / Vulkan）を使った混合精度（GPU `f32` + CPU `f64`）バックエンド。
 pub struct WgpuF32Backend {
     info: GpuDeviceInfo,
-    spec: ModelSpec,
-    knot_basis: KnotBasis,
     cpu_ref: CpuF64Backend,
-    kpi_scaled: Vec<f64>,
-    controls_scaled: Vec<f64>,
-    revenue_scale_gt: Vec<f64>,
-    total_cost_m: Vec<f64>,
     gpu: Mutex<GpuComputeState>,
 }
 
@@ -182,92 +175,33 @@ impl WgpuF32Backend {
                 "WgpuF32Backend は現在 holdout_mask に未対応です".into(),
             ));
         }
-        let cpu_ref = CpuF64Backend::new(input, spec.clone(), None)
-            .map_err(|e| GpuError::InvalidInput(e.to_string()))?;
-        let scaled = ScaledInputData::from_input(input, None)
+        let cpu_ref = CpuF64Backend::new(input, spec, None)
             .map_err(|e| GpuError::InvalidInput(e.to_string()))?;
 
         let g = input.n_geos();
         let t = input.n_times();
         let tm = input.n_media_times();
         let m = input.n_media_channels();
-        let max_lag = spec.max_lag;
+        let max_lag = cpu_ref.spec().max_lag;
         let total_elems = (m * g * t).max(1);
-
-        let knot_basis = if let Some(ref pos) = spec.knot_positions {
-            KnotBasis::from_positions(t, pos.iter().map(|&p| p as f64).collect())
-        } else {
-            match spec.n_knots {
-                Some(k) => KnotBasis::from_n_knots(t, k),
-                None => KnotBasis::default_for(g, t),
-            }
-        };
 
         // media_x を [M * G * T_m] の f32 配列へ展開
         let mut media_x_f32 = vec![0.0f32; (m * g * tm).max(1)];
-        for mi in 0..m {
-            for gi in 0..g {
-                for ti in 0..tm {
-                    media_x_f32[(mi * g + gi) * tm + ti] =
-                        scaled.media_scaled.get(gi, ti, mi) as f32;
-                }
-            }
+        for (v, &x) in media_x_f32
+            .iter_mut()
+            .zip(cpu_ref.media_series().iter().flatten().flatten())
+        {
+            *v = x as f32;
         }
-
-        let s_y = scaled.kpi_transformer.std;
-        let mut revenue_scale_gt = vec![0.0; g * t];
-        for gi in 0..g {
-            let pop_sy = input.population[gi] * s_y;
-            for ti in 0..t {
-                let rpk = match &input.revenue_per_kpi {
-                    Some(arr) => arr.get(gi, ti),
-                    None => 1.0,
-                };
-                revenue_scale_gt[gi * t + ti] = rpk * pop_sy;
-            }
-        }
-
-        let mut total_cost_m = vec![0.0; m];
-        for mi in 0..m {
-            let mut sum = 0.0;
-            for gi in 0..g {
-                for ti in 0..t {
-                    sum += input.media_spend.get(gi, ti, mi);
-                }
-            }
-            total_cost_m[mi] = sum;
-        }
-
-        let controls_scaled = match &scaled.controls_scaled {
-            Some(arr) => arr.as_slice().to_vec(),
-            None => Vec::new(),
-        };
 
         // wgpu デバイス初期化
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .map_err(|_| GpuError::NoAdapter)?;
-
+        let (adapter, device, queue) = crate::request_device("meridian-gpu-device")?;
         let adapter_info = adapter.get_info();
         let info = GpuDeviceInfo {
             name: adapter_info.name.clone(),
             backend: format!("{:?}", adapter_info.backend),
             device_type: format!("{:?}", adapter_info.device_type),
         };
-
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("meridian-gpu-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            ..Default::default()
-        }))
-        .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("media-transform-shader"),
@@ -390,13 +324,7 @@ impl WgpuF32Backend {
 
         Ok(Self {
             info,
-            spec,
-            knot_basis,
             cpu_ref,
-            kpi_scaled: scaled.kpi_scaled.as_slice().to_vec(),
-            controls_scaled,
-            revenue_scale_gt,
-            total_cost_m,
             gpu: Mutex::new(GpuComputeState {
                 device,
                 queue,
@@ -496,7 +424,11 @@ impl LogPosteriorBackend for WgpuF32Backend {
     }
 
     fn logp_and_grad(&self, position: &[f64], grad: &mut [f64]) -> Result<f64, BackendError> {
-        let l = self.cpu_ref.layout();
+        let cpu = &self.cpu_ref;
+        let l = cpu.layout();
+        let spec = cpu.spec();
+        let (kpi_scaled, controls_scaled) = (cpu.kpi_scaled(), cpu.controls_scaled());
+        let (revenue_scale_gt, total_cost_m) = (cpu.revenue_scale_gt(), cpu.total_cost_m());
         if position.len() != l.total_dim || grad.len() != l.total_dim {
             return Err(BackendError::DimensionMismatch {
                 expected: l.total_dim,
@@ -509,7 +441,7 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let t = l.n_times;
         let m = l.n_media;
         let c = l.n_controls;
-        let prior = &self.spec.prior;
+        let prior = &spec.prior;
         let std_normal = Distribution::Normal {
             loc: 0.0,
             scale: 1.0,
@@ -521,22 +453,16 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut tau_dx = vec![0.0; g];
         for idx in 0..g.saturating_sub(1) {
             let p_idx = l.tau_g_excl_baseline.start + idx;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.tau_g_excl_baseline);
-            tau_g[idx + 1] = ev.value;
-            tau_dx[idx + 1] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
+            let ev = accumulate_prior(position, p_idx, prior.tau_g_excl_baseline, &mut logp, grad);
+            (tau_g[idx + 1], tau_dx[idx + 1]) = (ev.value, ev.dx_du);
         }
 
         let mut knot_vals = vec![0.0; l.n_knots];
         let mut knot_dx = vec![0.0; l.n_knots];
         for k in 0..l.n_knots {
             let p_idx = l.knot_values.start + k;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.knot_values);
-            knot_vals[k] = ev.value;
-            knot_dx[k] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
+            let ev = accumulate_prior(position, p_idx, prior.knot_values, &mut logp, grad);
+            (knot_vals[k], knot_dx[k]) = (ev.value, ev.dx_du);
         }
 
         let mut gamma_c = vec![0.0; c];
@@ -544,37 +470,29 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut xi_c = vec![0.0; c];
         let mut xi_c_dx = vec![0.0; c];
         for ci in 0..c {
-            let p_idx = l.gamma_c.start + ci;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.gamma_c);
-            gamma_c[ci] = ev.value;
-            gamma_dx[ci] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
-
+            let ev = accumulate_prior(
+                position,
+                l.gamma_c.start + ci,
+                prior.gamma_c,
+                &mut logp,
+                grad,
+            );
+            (gamma_c[ci], gamma_dx[ci]) = (ev.value, ev.dx_du);
             if g > 1 {
-                let x_idx = l.xi_c.start + ci;
-                let ev_x = eval_prior_unconstrained(position[x_idx], prior.xi_c);
-                xi_c[ci] = ev_x.value;
-                xi_c_dx[ci] = ev_x.dx_du;
-                logp += ev_x.logp_plus_logjac;
-                grad[x_idx] += ev_x.d_logp_du;
+                let ev = accumulate_prior(position, l.xi_c.start + ci, prior.xi_c, &mut logp, grad);
+                (xi_c[ci], xi_c_dx[ci]) = (ev.value, ev.dx_du);
             }
         }
         let mut gamma_gc = vec![0.0; g * c];
-        if c > 0 {
-            for gi in 0..g {
-                for ci in 0..c {
-                    if g > 1 {
-                        let z_idx = l.z_gc.start + gi * c + ci;
-                        let z = position[z_idx];
-                        let ev_z = eval_prior_unconstrained(z, std_normal);
-                        logp += ev_z.logp_plus_logjac;
-                        grad[z_idx] += ev_z.d_logp_du;
-                        gamma_gc[gi * c + ci] = gamma_c[ci] + xi_c[ci] * z;
-                    } else {
-                        gamma_gc[gi * c + ci] = gamma_c[ci];
-                    }
-                }
+        for gi in 0..g {
+            for ci in 0..c {
+                gamma_gc[gi * c + ci] = if g > 1 {
+                    let z_idx = l.z_gc.start + gi * c + ci;
+                    accumulate_prior(position, z_idx, std_normal, &mut logp, grad);
+                    gamma_c[ci] + xi_c[ci] * position[z_idx]
+                } else {
+                    gamma_c[ci]
+                };
             }
         }
 
@@ -582,15 +500,11 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut sigma_vals = vec![0.0; sigma_len];
         let mut sigma_dx = vec![0.0; sigma_len];
         for si in 0..sigma_len {
-            let p_idx = l.sigma.start + si;
-            let ev = eval_prior_unconstrained(position[p_idx], prior.sigma);
-            sigma_vals[si] = ev.value;
-            sigma_dx[si] = ev.dx_du;
-            logp += ev.logp_plus_logjac;
-            grad[p_idx] += ev.d_logp_du;
+            let ev = accumulate_prior(position, l.sigma.start + si, prior.sigma, &mut logp, grad);
+            (sigma_vals[si], sigma_dx[si]) = (ev.value, ev.dx_du);
         }
 
-        let lag_len = self.spec.max_lag + 1;
+        let lag_len = spec.max_lag + 1;
         let mut roi_m = vec![0.0; m];
         let mut roi_dx = vec![0.0; m];
         let mut eta_m = vec![0.0; m];
@@ -605,30 +519,41 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut dw_tmp = vec![0.0f64; lag_len];
 
         for mi in 0..m {
-            let ev_roi = eval_prior_unconstrained(position[l.roi_m.start + mi], prior.roi_m.at(mi));
-            roi_m[mi] = ev_roi.value;
-            roi_dx[mi] = ev_roi.dx_du;
-            logp += ev_roi.logp_plus_logjac;
-            grad[l.roi_m.start + mi] += ev_roi.d_logp_du;
-
+            let ev = accumulate_prior(
+                position,
+                l.roi_m.start + mi,
+                prior.roi_m.at(mi),
+                &mut logp,
+                grad,
+            );
+            (roi_m[mi], roi_dx[mi]) = (ev.value, ev.dx_du);
             if g > 1 {
-                let ev_eta =
-                    eval_prior_unconstrained(position[l.eta_m.start + mi], prior.eta_m.at(mi));
-                eta_m[mi] = ev_eta.value;
-                eta_dx[mi] = ev_eta.dx_du;
-                logp += ev_eta.logp_plus_logjac;
-                grad[l.eta_m.start + mi] += ev_eta.d_logp_du;
+                let ev = accumulate_prior(
+                    position,
+                    l.eta_m.start + mi,
+                    prior.eta_m.at(mi),
+                    &mut logp,
+                    grad,
+                );
+                (eta_m[mi], eta_dx[mi]) = (ev.value, ev.dx_du);
             }
-            let ev_a =
-                eval_prior_unconstrained(position[l.alpha_m.start + mi], prior.alpha_m.at(mi));
+            let ev_a = accumulate_prior(
+                position,
+                l.alpha_m.start + mi,
+                prior.alpha_m.at(mi),
+                &mut logp,
+                grad,
+            );
             alpha_dx[mi] = ev_a.dx_du;
-            logp += ev_a.logp_plus_logjac;
-            grad[l.alpha_m.start + mi] += ev_a.d_logp_du;
-
-            let ev_e = eval_prior_unconstrained(position[l.ec_m.start + mi], prior.ec_m.at(mi));
+            let ev_e = accumulate_prior(
+                position,
+                l.ec_m.start + mi,
+                prior.ec_m.at(mi),
+                &mut logp,
+                grad,
+            );
             ec_dx[mi] = ev_e.dx_du;
-            logp += ev_e.logp_plus_logjac;
-            grad[l.ec_m.start + mi] += ev_e.d_logp_du;
+            // GPU 版は slope の事前分布・勾配を扱わず、値だけをカーネルへ渡す。
 
             let slope_val = match prior.slope_m.at(mi) {
                 Distribution::Deterministic { value } => value,
@@ -637,8 +562,8 @@ impl LogPosteriorBackend for WgpuF32Backend {
 
             adstock_weights_and_grad_into(
                 ev_a.value,
-                self.spec.max_lag,
-                self.spec.adstock_decay_type,
+                spec.max_lag,
+                spec.adstock_decay_type,
                 &mut w_tmp,
                 &mut dw_tmp,
             );
@@ -649,13 +574,8 @@ impl LogPosteriorBackend for WgpuF32Backend {
             ec_slope_f32[mi * 2] = ev_e.value as f32;
             ec_slope_f32[mi * 2 + 1] = slope_val as f32;
         }
-        if g > 1 {
-            for idx in 0..(g * m) {
-                let p_idx = l.z_gm.start + idx;
-                let ev = eval_prior_unconstrained(position[p_idx], std_normal);
-                logp += ev.logp_plus_logjac;
-                grad[p_idx] += ev.d_logp_du;
-            }
+        for idx in l.z_gm.clone() {
+            accumulate_prior(position, idx, std_normal, &mut logp, grad);
         }
 
         // 2. GPU（Metal / Vulkan）上で f32 メディア変換と偏微分を一括実行
@@ -663,18 +583,16 @@ impl LogPosteriorBackend for WgpuF32Backend {
             self.run_gpu_media_transform(&weights_f32, &dweights_f32, &ec_slope_f32)?;
 
         // 3. CPU f64 での ROI 再パラメータ化・期待値・対数尤度・逆伝播集約（混合精度）
-        let mu_t = self.knot_basis.interpolate(&knot_vals);
+        let mu_t = cpu.knot_basis().interpolate(&knot_vals);
         let mut mu_gt = vec![0.0; g * t];
         for gi in 0..g {
             for ti in 0..t {
                 let idx = gi * t + ti;
                 let mut val = tau_g[gi] + mu_t[ti];
-                if c > 0 {
-                    let base = idx * c;
-                    let gc_base = gi * c;
-                    for ci in 0..c {
-                        val += gamma_gc[gc_base + ci] * self.controls_scaled[base + ci];
-                    }
+                let base = idx * c;
+                let gc_base = gi * c;
+                for ci in 0..c {
+                    val += gamma_gc[gc_base + ci] * controls_scaled[base + ci];
                 }
                 mu_gt[idx] = val;
             }
@@ -691,12 +609,12 @@ impl LogPosteriorBackend for WgpuF32Backend {
                 let mut s_g = 0.0;
                 for ti in 0..t {
                     let gt_idx = gi * t + ti;
-                    s_g += self.revenue_scale_gt[gt_idx] * (h_all_f32[ch_base + gt_idx] as f64);
+                    s_g += revenue_scale_gt[gt_idx] * (h_all_f32[ch_base + gt_idx] as f64);
                 }
                 m_sum_all[mi][gi] = s_g;
             }
-            let target_inc = roi_m[mi] * self.total_cost_m[mi];
-            match self.spec.media_effects_dist {
+            let target_inc = roi_m[mi] * total_cost_m[mi];
+            match spec.media_effects_dist {
                 MediaEffectsDist::LogNormal => {
                     let mut d = 0.0;
                     for gi in 0..g {
@@ -754,7 +672,7 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut grad_mu_gt = vec![0.0; g * t];
         let mut grad_sigma = vec![0.0; sigma_len];
         for gi in 0..g {
-            let si = if self.spec.unique_sigma_for_each_geo {
+            let si = if spec.unique_sigma_for_each_geo {
                 gi
             } else {
                 0
@@ -765,7 +683,7 @@ impl LogPosteriorBackend for WgpuF32Backend {
             let log_sig = sig.ln();
             for ti in 0..t {
                 let idx = gi * t + ti;
-                let resid = self.kpi_scaled[idx] - mu_gt[idx];
+                let resid = kpi_scaled[idx] - mu_gt[idx];
                 logp += -log_sig - 0.5 * resid * resid * inv_var;
                 grad_mu_gt[idx] = resid * inv_var;
                 grad_sigma[si] += -inv_sig + resid * resid * inv_var * inv_sig;
@@ -778,19 +696,18 @@ impl LogPosteriorBackend for WgpuF32Backend {
         let mut grad_mu_t = vec![0.0; t];
         let mut grad_gamma = vec![0.0; c];
         let mut grad_xi_c = vec![0.0; c];
+        let mut sum_gc = vec![0.0; c];
         for gi in 0..g {
             let mut sum_tau = 0.0;
-            let mut sum_gc = vec![0.0; c];
+            sum_gc.fill(0.0);
             for ti in 0..t {
                 let idx = gi * t + ti;
                 let g_gt = grad_mu_gt[idx];
                 sum_tau += g_gt;
                 grad_mu_t[ti] += g_gt;
-                if c > 0 {
-                    let base = idx * c;
-                    for ci in 0..c {
-                        sum_gc[ci] += g_gt * self.controls_scaled[base + ci];
-                    }
+                let base = idx * c;
+                for ci in 0..c {
+                    sum_gc[ci] += g_gt * controls_scaled[base + ci];
                 }
             }
             if gi >= 1 {
@@ -806,7 +723,7 @@ impl LogPosteriorBackend for WgpuF32Backend {
             }
         }
         let mut grad_knot = vec![0.0; l.n_knots];
-        self.knot_basis.backprop_add(&grad_mu_t, &mut grad_knot);
+        cpu.knot_basis().backprop_add(&grad_mu_t, &mut grad_knot);
         for k in 0..l.n_knots {
             grad[l.knot_values.start + k] += grad_knot[k] * knot_dx[k];
         }
@@ -817,9 +734,10 @@ impl LogPosteriorBackend for WgpuF32Backend {
             }
         }
 
+        let mut grad_beta_g = vec![0.0; g];
+        let mut grad_m_sum_g = vec![0.0; g];
         for mi in 0..m {
             let ch_base = mi * g * t;
-            let mut grad_beta_g = vec![0.0; g];
             for gi in 0..g {
                 let mut acc = 0.0;
                 for ti in 0..t {
@@ -829,7 +747,6 @@ impl LogPosteriorBackend for WgpuF32Backend {
                 grad_beta_g[gi] = acc;
             }
 
-            let mut grad_m_sum_g = vec![0.0; g];
             let s_beta: f64 = (0..g).map(|gi| grad_beta_g[gi] * beta_g_all[mi][gi]).sum();
             let grad_roi = s_beta / roi_m[mi];
             let grad_denom = -s_beta / denom_all[mi];
@@ -858,7 +775,7 @@ impl LogPosteriorBackend for WgpuF32Backend {
                 let gm_s = grad_m_sum_g[gi];
                 for ti in 0..t {
                     let gt_idx = gi * t + ti;
-                    let d_h = grad_mu_gt[gt_idx] * bg + gm_s * self.revenue_scale_gt[gt_idx];
+                    let d_h = grad_mu_gt[gt_idx] * bg + gm_s * revenue_scale_gt[gt_idx];
                     g_alpha += d_h * (da_all_f32[ch_base + gt_idx] as f64);
                     g_ec += d_h * (dec_all_f32[ch_base + gt_idx] as f64);
                 }

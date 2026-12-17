@@ -104,6 +104,22 @@ impl InputData {
         self.non_media_treatments.len()
     }
 
+    /// KPI 1 単位あたりの収益（`revenue_per_kpi` 未指定なら 1）。
+    pub fn revenue_per_kpi_at(&self, gi: usize, ti: usize) -> f64 {
+        self.revenue_per_kpi.as_ref().map_or(1.0, |a| a.get(gi, ti))
+    }
+
+    /// 行優先 `[G * T]` の収益スケール `revenue_per_kpi[g, t] * (population[g] * s_y)`。
+    pub fn revenue_scale_gt(&self, s_y: f64) -> Vec<f64> {
+        let t = self.n_times();
+        let mut out = Vec::with_capacity(self.n_geos() * t);
+        for (gi, &pop) in self.population.iter().enumerate() {
+            let pop_sy = pop * s_y;
+            out.extend((0..t).map(|ti| self.revenue_per_kpi_at(gi, ti) * pop_sy));
+        }
+        out
+    }
+
     /// 全国単一モデル（`G == 1`）かどうかを返す。
     pub fn is_national(&self) -> bool {
         self.geos.len() == 1
@@ -201,49 +217,14 @@ impl InputData {
         }
 
         // media & media_spend
-        if self.media.shape() != (g, tm, m) {
-            return Err(DataError::InvalidDimensions(format!(
-                "media の形状が不正です: expected=({g}, {tm}, {m}), actual={:?}",
-                self.media.shape()
-            )));
-        }
-        if !self.media.all_finite() {
-            return Err(DataError::NonFiniteValue("media".into()));
-        }
-        if self.media.as_slice().iter().any(|&v| v < 0.0) {
-            return Err(DataError::ValidationError(
-                "media に負の値が含まれています".into(),
-            ));
-        }
-
-        if self.media_spend.shape() != (g, t, m) {
-            return Err(DataError::InvalidDimensions(format!(
-                "media_spend の形状が不正です: expected=({g}, {t}, {m}), actual={:?}",
-                self.media_spend.shape()
-            )));
-        }
-        if !self.media_spend.all_finite() {
-            return Err(DataError::NonFiniteValue("media_spend".into()));
-        }
-        if self.media_spend.as_slice().iter().any(|&v| v < 0.0) {
-            return Err(DataError::ValidationError(
-                "media_spend に負の値が含まれています".into(),
-            ));
-        }
+        check_array3("media", &self.media, (g, tm, m), true)?;
+        check_array3("media_spend", &self.media_spend, (g, t, m), true)?;
 
         // controls
         match (&self.controls, c) {
             (None, 0) => {}
             (Some(ctrl), c_len) if c_len > 0 => {
-                if ctrl.shape() != (g, t, c_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "controls の形状が不正です: expected=({g}, {t}, {c_len}), actual={:?}",
-                        ctrl.shape()
-                    )));
-                }
-                if !ctrl.all_finite() {
-                    return Err(DataError::NonFiniteValue("controls".into()));
-                }
+                check_array3("controls", ctrl, (g, t, c_len), false)?;
             }
             (None, c_len) => {
                 return Err(DataError::InvalidDimensions(format!(
@@ -262,47 +243,20 @@ impl InputData {
         match (&self.reach, &self.frequency, &self.rf_spend, r) {
             (None, None, None, 0) => {}
             (Some(reach), Some(freq), Some(spend), r_len) if r_len > 0 => {
-                if reach.shape() != (g, tm, r_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "reach の形状が不正です: expected=({g}, {tm}, {r_len}), actual={:?}",
-                        reach.shape()
-                    )));
+                // 3 配列とも形状 → 有限性 → 符号の順に確認する（最初に報告するエラーを固定するため）。
+                let arrays = [
+                    ("reach", reach, (g, tm, r_len)),
+                    ("frequency", freq, (g, tm, r_len)),
+                    ("rf_spend", spend, (g, t, r_len)),
+                ];
+                for (name, arr, expected) in arrays {
+                    check_shape(name, arr, expected)?;
                 }
-                if freq.shape() != (g, tm, r_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "frequency の形状が不正です: expected=({g}, {tm}, {r_len}), actual={:?}",
-                        freq.shape()
-                    )));
+                for (name, arr, _) in arrays {
+                    check_finite(name, arr)?;
                 }
-                if spend.shape() != (g, t, r_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "rf_spend の形状が不正です: expected=({g}, {t}, {r_len}), actual={:?}",
-                        spend.shape()
-                    )));
-                }
-                if !reach.all_finite() {
-                    return Err(DataError::NonFiniteValue("reach".into()));
-                }
-                if !freq.all_finite() {
-                    return Err(DataError::NonFiniteValue("frequency".into()));
-                }
-                if !spend.all_finite() {
-                    return Err(DataError::NonFiniteValue("rf_spend".into()));
-                }
-                if reach.as_slice().iter().any(|&v| v < 0.0) {
-                    return Err(DataError::ValidationError(
-                        "reach に負の値が含まれています".into(),
-                    ));
-                }
-                if freq.as_slice().iter().any(|&v| v < 0.0) {
-                    return Err(DataError::ValidationError(
-                        "frequency に負の値が含まれています".into(),
-                    ));
-                }
-                if spend.as_slice().iter().any(|&v| v < 0.0) {
-                    return Err(DataError::ValidationError(
-                        "rf_spend に負の値が含まれています".into(),
-                    ));
+                for (name, arr, _) in arrays {
+                    check_nonneg(name, arr)?;
                 }
             }
             _ => {
@@ -316,20 +270,7 @@ impl InputData {
         match (&self.organic_media, o) {
             (None, 0) => {}
             (Some(om), o_len) if o_len > 0 => {
-                if om.shape() != (g, tm, o_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "organic_media の形状が不正です: expected=({g}, {tm}, {o_len}), actual={:?}",
-                        om.shape()
-                    )));
-                }
-                if !om.all_finite() {
-                    return Err(DataError::NonFiniteValue("organic_media".into()));
-                }
-                if om.as_slice().iter().any(|&v| v < 0.0) {
-                    return Err(DataError::ValidationError(
-                        "organic_media に負の値が含まれています".into(),
-                    ));
-                }
+                check_array3("organic_media", om, (g, tm, o_len), true)?;
             }
             _ => {
                 return Err(DataError::InvalidDimensions(
@@ -342,15 +283,7 @@ impl InputData {
         match (&self.non_media_data, n) {
             (None, 0) => {}
             (Some(nm), n_len) if n_len > 0 => {
-                if nm.shape() != (g, t, n_len) {
-                    return Err(DataError::InvalidDimensions(format!(
-                        "non_media_data の形状が不正です: expected=({g}, {t}, {n_len}), actual={:?}",
-                        nm.shape()
-                    )));
-                }
-                if !nm.all_finite() {
-                    return Err(DataError::NonFiniteValue("non_media_data".into()));
-                }
+                check_array3("non_media_data", nm, (g, t, n_len), false)?;
             }
             _ => {
                 return Err(DataError::InvalidDimensions(
@@ -371,6 +304,51 @@ fn ensure_unique(items: &[String], label: &str) -> Result<(), DataError> {
                 "{label} に重複したラベル '{item}' が含まれています"
             )));
         }
+    }
+    Ok(())
+}
+
+fn check_shape(
+    name: &str,
+    arr: &Array3D,
+    expected: (usize, usize, usize),
+) -> Result<(), DataError> {
+    if arr.shape() != expected {
+        return Err(DataError::InvalidDimensions(format!(
+            "{name} の形状が不正です: expected={expected:?}, actual={:?}",
+            arr.shape()
+        )));
+    }
+    Ok(())
+}
+
+fn check_finite(name: &str, arr: &Array3D) -> Result<(), DataError> {
+    if !arr.all_finite() {
+        return Err(DataError::NonFiniteValue(name.into()));
+    }
+    Ok(())
+}
+
+fn check_nonneg(name: &str, arr: &Array3D) -> Result<(), DataError> {
+    if arr.as_slice().iter().any(|&v| v < 0.0) {
+        return Err(DataError::ValidationError(format!(
+            "{name} に負の値が含まれています"
+        )));
+    }
+    Ok(())
+}
+
+/// 形状 → 有限性 →（`nonneg` なら）符号の順に 3 次元配列を検証する。
+fn check_array3(
+    name: &str,
+    arr: &Array3D,
+    expected: (usize, usize, usize),
+    nonneg: bool,
+) -> Result<(), DataError> {
+    check_shape(name, arr, expected)?;
+    check_finite(name, arr)?;
+    if nonneg {
+        check_nonneg(name, arr)?;
     }
     Ok(())
 }

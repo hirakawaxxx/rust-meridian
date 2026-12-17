@@ -1,6 +1,7 @@
 //! ロング形式（縦持ち）CSV から `InputData` を構築するローダー。
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -300,36 +301,12 @@ pub fn load_csv_from_reader<R: BufRead>(
     let mut population = vec![None::<f64>; g];
     let mut media = Array3D::zeros(g, t, m);
     let mut media_spend = Array3D::zeros(g, t, m);
-    let mut controls = if c > 0 {
-        Some(Array3D::zeros(g, t, c))
-    } else {
-        None
-    };
-    let mut reach = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
-    let mut frequency = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
-    let mut rf_spend = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
-    let mut organic_media = if om_n > 0 {
-        Some(Array3D::zeros(g, t, om_n))
-    } else {
-        None
-    };
-    let mut non_media_data = if nm_n > 0 {
-        Some(Array3D::zeros(g, t, nm_n))
-    } else {
-        None
-    };
+    let mut controls = (c > 0).then(|| Array3D::zeros(g, t, c));
+    let mut reach = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
+    let mut frequency = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
+    let mut rf_spend = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
+    let mut organic_media = (om_n > 0).then(|| Array3D::zeros(g, t, om_n));
+    let mut non_media_data = (nm_n > 0).then(|| Array3D::zeros(g, t, nm_n));
 
     for row in rows {
         let gi = geo_to_idx[row.geo.as_str()];
@@ -519,6 +496,14 @@ pub struct CoordToColumnsJson {
     pub non_media_treatments: Vec<String>,
 }
 
+/// `列名 -> チャネル名` の対応を `チャネル名 -> 列名` へ反転する。
+fn invert(col_to_channel: &HashMap<String, String>) -> HashMap<String, String> {
+    col_to_channel
+        .iter()
+        .map(|(col, ch)| (ch.clone(), col.clone()))
+        .collect()
+}
+
 impl DataConfigJson {
     /// JSON 文字列から `DataConfigJson` をパースする。
     pub fn from_json_str(text: &str) -> Result<Self, DataError> {
@@ -532,12 +517,8 @@ impl DataConfigJson {
         let mut channel_to_spend: HashMap<String, String> = HashMap::new();
 
         if !self.media_to_channel.is_empty() && !self.media_spend_to_channel.is_empty() {
-            for (col, ch) in &self.media_to_channel {
-                channel_to_media.insert(ch.clone(), col.clone());
-            }
-            for (col, ch) in &self.media_spend_to_channel {
-                channel_to_spend.insert(ch.clone(), col.clone());
-            }
+            channel_to_media = invert(&self.media_to_channel);
+            channel_to_spend = invert(&self.media_spend_to_channel);
         } else if self.coord_to_columns.media.len() == self.coord_to_columns.media_spend.len() {
             for (m_col, s_col) in self
                 .coord_to_columns
@@ -577,18 +558,9 @@ impl DataConfigJson {
             && !self.frequency_to_channel.is_empty()
             && !self.rf_spend_to_channel.is_empty()
         {
-            let mut ch_to_reach: HashMap<String, String> = HashMap::new();
-            let mut ch_to_freq: HashMap<String, String> = HashMap::new();
-            let mut ch_to_spend: HashMap<String, String> = HashMap::new();
-            for (col, ch) in &self.reach_to_channel {
-                ch_to_reach.insert(ch.clone(), col.clone());
-            }
-            for (col, ch) in &self.frequency_to_channel {
-                ch_to_freq.insert(ch.clone(), col.clone());
-            }
-            for (col, ch) in &self.rf_spend_to_channel {
-                ch_to_spend.insert(ch.clone(), col.clone());
-            }
+            let ch_to_reach = invert(&self.reach_to_channel);
+            let ch_to_freq = invert(&self.frequency_to_channel);
+            let ch_to_spend = invert(&self.rf_spend_to_channel);
             let mut rf_names: Vec<String> = ch_to_reach.keys().cloned().collect();
             rf_names.sort();
             for ch in rf_names {
@@ -661,61 +633,67 @@ pub fn write_input_data_csv_and_config(
 ) -> Result<(), DataError> {
     let mut csv = String::from("geo,time,kpi,population");
     for ch in &inp.media_channels {
-        csv.push_str(&format!(",{ch}_imp,{ch}_spend"));
+        write!(csv, ",{ch}_imp,{ch}_spend").unwrap();
     }
     for ctrl in &inp.control_variables {
-        csv.push_str(&format!(",{ctrl}"));
+        write!(csv, ",{ctrl}").unwrap();
     }
     for rch in &inp.rf_channels {
-        csv.push_str(&format!(",{rch}_reach,{rch}_freq,{rch}_spend"));
+        write!(csv, ",{rch}_reach,{rch}_freq,{rch}_spend").unwrap();
     }
     for och in &inp.organic_media_channels {
-        csv.push_str(&format!(",{och}"));
+        write!(csv, ",{och}").unwrap();
     }
     for nm in &inp.non_media_treatments {
-        csv.push_str(&format!(",{nm}"));
+        write!(csv, ",{nm}").unwrap();
     }
     csv.push('\n');
 
     for gi in 0..inp.n_geos() {
         for ti in 0..inp.n_times() {
-            csv.push_str(&format!(
+            write!(
+                csv,
                 "{},{},{:.6},{:.2}",
                 inp.geos[gi],
                 inp.times[ti],
                 inp.kpi.get(gi, ti),
                 inp.population[gi]
-            ));
+            )
+            .unwrap();
             for mi in 0..inp.n_media_channels() {
-                csv.push_str(&format!(
+                write!(
+                    csv,
                     ",{:.6},{:.6}",
                     inp.media.get(gi, ti, mi),
                     inp.media_spend.get(gi, ti, mi)
-                ));
+                )
+                .unwrap();
             }
             if let Some(ctrl) = &inp.controls {
                 for ci in 0..inp.n_controls() {
-                    csv.push_str(&format!(",{:.6}", ctrl.get(gi, ti, ci)));
+                    write!(csv, ",{:.6}", ctrl.get(gi, ti, ci)).unwrap();
                 }
             }
             if let (Some(rc), Some(fr), Some(sp)) = (&inp.reach, &inp.frequency, &inp.rf_spend) {
                 for ri in 0..inp.n_rf_channels() {
-                    csv.push_str(&format!(
+                    write!(
+                        csv,
                         ",{:.6},{:.6},{:.6}",
                         rc.get(gi, ti, ri),
                         fr.get(gi, ti, ri),
                         sp.get(gi, ti, ri)
-                    ));
+                    )
+                    .unwrap();
                 }
             }
             if let Some(om) = &inp.organic_media {
                 for oi in 0..inp.n_organic_media_channels() {
-                    csv.push_str(&format!(",{:.6}", om.get(gi, ti, oi)));
+                    write!(csv, ",{:.6}", om.get(gi, ti, oi)).unwrap();
                 }
             }
             if let Some(nm) = &inp.non_media_data {
                 for ni in 0..inp.n_non_media_treatments() {
-                    csv.push_str(&format!(",{:.6}", nm.get(gi, ti, ni)));
+                    write!(csv, ",{:.6}", nm.get(gi, ti, ni)).unwrap();
                 }
             }
             csv.push('\n');
