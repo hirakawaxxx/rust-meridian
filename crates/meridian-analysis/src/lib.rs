@@ -9,9 +9,7 @@ pub use diagnostics::{
     ModelDiagnostics, ParameterDiagnostics, SummaryStats, compute_split_rhat_and_ess,
     diagnose_posterior, quantile_sorted,
 };
-pub use metrics::{
-    AnalysisReport, ChannelMetrics, analyze_posterior, compute_channel_incremental_outcome_for_draw,
-};
+pub use metrics::{AnalysisReport, ChannelMetrics, analyze_posterior};
 pub use optimizer::{
     BudgetScenario, ChannelAllocation, ChannelResponseCurve, GridConfig, OptimizationResult,
     ResponseGrid, optimize_budget,

@@ -62,8 +62,7 @@ impl PyFittedModel {
             return Ok(cached.as_slice());
         }
         let draws = self.inner.constrained_draws().map_err(|e| e.to_string())?;
-        let _ = self.constrained_cache.set(draws);
-        Ok(self.constrained_cache.get().unwrap().as_slice())
+        Ok(self.constrained_cache.get_or_init(|| draws))
     }
 
     fn with_analysis<T>(
@@ -190,8 +189,7 @@ impl PyFittedModel {
                     min_multiplier,
                     max_multiplier,
                     multiplier_step: step,
-                    start_time_idx: 0,
-                    end_time_idx: None,
+                    ..Default::default()
                 },
             )
             .map_err(to_py_err)?;

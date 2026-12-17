@@ -160,3 +160,28 @@ pub fn eval_prior_unconstrained(u: f64, dist: Distribution) -> PriorEval {
 pub fn unconstrained_to_constrained(u: f64, dist: Distribution) -> f64 {
     eval_prior_unconstrained(u, dist).value
 }
+
+/// `position[idx]` の事前分布を評価し、対数密度を `logp` に、勾配を `grad[idx]` に加算する。
+///
+/// `Deterministic` はパラメータ枠を持たないため、位置を読まず何も加算しない。
+#[inline]
+pub fn accumulate_prior(
+    position: &[f64],
+    idx: usize,
+    dist: Distribution,
+    logp: &mut f64,
+    grad: &mut [f64],
+) -> PriorEval {
+    if let Distribution::Deterministic { value } = dist {
+        return PriorEval {
+            value,
+            dx_du: 0.0,
+            logp_plus_logjac: 0.0,
+            d_logp_du: 0.0,
+        };
+    }
+    let ev = eval_prior_unconstrained(position[idx], dist);
+    *logp += ev.logp_plus_logjac;
+    grad[idx] += ev.d_logp_du;
+    ev
+}

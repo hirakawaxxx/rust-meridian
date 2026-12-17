@@ -127,45 +127,17 @@ pub fn gpu_build_response_grid(
         return Err(GpuError::InvalidInput("事後サンプルが空です".into()));
     }
 
-    let mut multipliers = Vec::new();
-    let mut mult = config.min_multiplier;
-    while mult <= config.max_multiplier + 1e-12 {
-        multipliers.push(mult.min(config.max_multiplier));
-        mult += config.multiplier_step;
-    }
+    let multipliers = config.multipliers();
     let k_len = multipliers.len();
     let multipliers_f32: Vec<f32> = multipliers.iter().map(|&v| v as f32).collect();
 
-    let s_y = scaled.kpi_transformer.std;
-    let mut rev_scale_f32 = vec![0.0f32; g * t];
-    for gi in 0..g {
-        let pop_sy = input.population[gi] * s_y;
-        for ti in 0..t {
-            let rpk = match &input.revenue_per_kpi {
-                Some(arr) => arr.get(gi, ti),
-                None => 1.0,
-            };
-            rev_scale_f32[gi * t + ti] = (rpk * pop_sy) as f32;
-        }
-    }
+    let rev_scale_f32: Vec<f32> = input
+        .revenue_scale_gt(scaled.kpi_transformer.std)
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
 
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .map_err(|_| GpuError::NoAdapter)?;
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("meridian-gpu-grid-device"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        ..Default::default()
-    }))
-    .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
+    let (_, device, queue) = crate::request_device("meridian-gpu-grid-device")?;
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("response-grid-shader"),
@@ -226,16 +198,14 @@ pub fn gpu_build_response_grid(
     let mut channels = Vec::with_capacity(m);
 
     for mi in 0..m {
-        let mut media_x_f32 = vec![0.0f32; g * tm];
-        let mut hist_spend = 0.0;
-        for gi in 0..g {
-            for ti in 0..tm {
-                media_x_f32[gi * tm + ti] = scaled.media_scaled.get(gi, ti, mi) as f32;
-            }
-            for ti in start_t..end_t {
-                hist_spend += input.media_spend.get(gi, ti, mi);
-            }
-        }
+        let media_x_f32: Vec<f32> = scaled
+            .media_scaled
+            .series(mi)
+            .iter()
+            .flatten()
+            .map(|&v| v as f32)
+            .collect();
+        let hist_spend = input.media_spend.sum_k(mi, start_t..end_t);
 
         let mut draw_weights_f32 = vec![0.0f32; d * lag_len];
         let mut draw_ec_slope_f32 = vec![0.0f32; d * 2];

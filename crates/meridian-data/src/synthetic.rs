@@ -163,11 +163,7 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
 
     // 統制変数と係数
     let true_gamma_c: Vec<f64> = (0..c).map(|_| sample_std_normal(&mut rng) * 0.2).collect();
-    let mut controls = if c > 0 {
-        Some(Array3D::zeros(g, t, c))
-    } else {
-        None
-    };
+    let mut controls = (c > 0).then(|| Array3D::zeros(g, t, c));
     if let Some(ctrl_arr) = controls.as_mut() {
         for gi in 0..g {
             for ti in 0..t {
@@ -200,21 +196,9 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
     }
 
     // Reach & Frequency データ（任意）
-    let mut reach = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
-    let mut frequency = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
-    let mut rf_spend = if rf_n > 0 {
-        Some(Array3D::zeros(g, t, rf_n))
-    } else {
-        None
-    };
+    let mut reach = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
+    let mut frequency = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
+    let mut rf_spend = (rf_n > 0).then(|| Array3D::zeros(g, t, rf_n));
     let mut per_capita_reach = Array3D::zeros(g, t, rf_n);
     if let (Some(rc_arr), Some(fr_arr), Some(sp_arr)) =
         (reach.as_mut(), frequency.as_mut(), rf_spend.as_mut())
@@ -244,11 +228,7 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
     }
 
     // オーガニックメディア（任意）
-    let mut organic_media = if om_n > 0 {
-        Some(Array3D::zeros(g, t, om_n))
-    } else {
-        None
-    };
+    let mut organic_media = (om_n > 0).then(|| Array3D::zeros(g, t, om_n));
     let mut per_capita_organic = Array3D::zeros(g, t, om_n);
     if let Some(om_arr) = organic_media.as_mut() {
         for gi in 0..g {
@@ -265,11 +245,7 @@ pub fn generate_synthetic_dataset(config: SyntheticConfig) -> Result<SyntheticDa
 
     // 非メディア施策・プロモフラグ（任意：0/1 フラグや割引率）
     let true_gamma_nm: Vec<f64> = (0..nm_n).map(|_| rng.random_range(0.1..0.35)).collect();
-    let mut non_media_data = if nm_n > 0 {
-        Some(Array3D::zeros(g, t, nm_n))
-    } else {
-        None
-    };
+    let mut non_media_data = (nm_n > 0).then(|| Array3D::zeros(g, t, nm_n));
     if let Some(nm_arr) = non_media_data.as_mut() {
         for gi in 0..g {
             for ti in 0..t {

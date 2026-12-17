@@ -367,7 +367,6 @@ pub struct ScaledInputData {
     pub media_scaled: Array3D,
     pub controls_scaled: Option<Array3D>,
     pub reach_scaled: Option<Array3D>,
-    pub frequency_raw: Option<Array3D>,
     pub organic_media_scaled: Option<Array3D>,
     pub non_media_scaled: Option<Array3D>,
     pub kpi_transformer: KpiTransformer,
@@ -411,7 +410,6 @@ impl ScaledInputData {
             None => (None, None),
         };
         // 接触頻度（Frequency）は既に 1 人あたりの平均接触回数であるためスケーリングせず保持
-        let frequency_raw = input.frequency.clone();
 
         let (organic_media_transformer, organic_media_scaled) = match &input.organic_media {
             Some(om) => {
@@ -436,7 +434,6 @@ impl ScaledInputData {
             media_scaled,
             controls_scaled,
             reach_scaled,
-            frequency_raw,
             organic_media_scaled,
             non_media_scaled,
             kpi_transformer,

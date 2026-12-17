@@ -2,9 +2,7 @@
 
 use meridian_backend::ConstrainedParams;
 use meridian_data::{InputData, ScaledInputData};
-use meridian_model::{
-    ModelSpec, adstock_weights_into, apply_adstock_1d_values_into, hill_value, transform_media_1d,
-};
+use meridian_model::{ModelSpec, adstock_weights_into, apply_adstock_1d_values_into, hill_value};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -106,43 +104,6 @@ impl AnalysisReport {
     }
 }
 
-/// 指定チャネル `mi` に対し、スケーリング済みメディア投下量を `multiplier` 倍したときの
-/// 1 サンプルあたりの増分成果を計算するヘルパー。
-pub fn compute_channel_incremental_outcome_for_draw(
-    media_series_g: &[Vec<f64>],
-    revenue_scale_gt: &[f64],
-    n_times: usize,
-    params: &ConstrainedParams,
-    mi: usize,
-    n_media: usize,
-    spec: &ModelSpec,
-    multiplier: f64,
-) -> f64 {
-    let mut total = 0.0;
-    for (gi, series) in media_series_g.iter().enumerate() {
-        let scaled: Vec<f64> = if (multiplier - 1.0).abs() < f64::EPSILON {
-            series.clone()
-        } else {
-            series.iter().map(|&v| v * multiplier).collect()
-        };
-        let tr = transform_media_1d(
-            &scaled,
-            n_times,
-            params.alpha_m[mi],
-            params.ec_m[mi],
-            params.slope_m[mi],
-            spec.max_lag,
-            spec.adstock_decay_type,
-            spec.hill_before_adstock,
-        );
-        let beta_gm = params.beta_gm[gi * n_media + mi];
-        for ti in 0..n_times {
-            total += beta_gm * revenue_scale_gt[gi * n_times + ti] * tr.values[ti];
-        }
-    }
-    total
-}
-
 /// 入力データ・モデル仕様・復元済み事後サンプルから、収束診断とチャネル別業務指標を一括集計する。
 ///
 /// `marginal_step` は mROI 算出時の微小増加率（例: `0.01` なら +1% 増加）。
@@ -180,61 +141,31 @@ pub fn analyze_posterior(
     let mut total_observed_outcome = 0.0;
     for gi in 0..g {
         for ti in 0..t {
-            let rpk = match &input.revenue_per_kpi {
-                Some(arr) => arr.get(gi, ti),
-                None => 1.0,
-            };
-            total_observed_outcome += input.kpi.get(gi, ti) * rpk;
+            total_observed_outcome += input.kpi.get(gi, ti) * input.revenue_per_kpi_at(gi, ti);
         }
     }
 
     // revenue_scale_gt = u_{g,t}[Y] * p_g * s_Y
-    let s_y = scaled.kpi_transformer.std;
-    let mut revenue_scale_gt = vec![0.0; g * t];
-    for gi in 0..g {
-        let pop_sy = input.population[gi] * s_y;
-        for ti in 0..t {
-            let rpk = match &input.revenue_per_kpi {
-                Some(arr) => arr.get(gi, ti),
-                None => 1.0,
-            };
-            revenue_scale_gt[gi * t + ti] = rpk * pop_sy;
-        }
-    }
+    let revenue_scale_gt = input.revenue_scale_gt(scaled.kpi_transformer.std);
 
     // メディア時系列の展開とチャネル別総広告費（通常メディア + R&F）
     let r = input.n_rf_channels();
-    let mut media_series = vec![vec![vec![0.0; tm]; g]; m];
-    let mut spend_m = vec![0.0; m];
-    for mi in 0..m {
-        for gi in 0..g {
-            for ti in 0..tm {
-                media_series[mi][gi][ti] = scaled.media_scaled.get(gi, ti, mi);
-            }
-            for ti in 0..t {
-                spend_m[mi] += input.media_spend.get(gi, ti, mi);
-            }
-        }
-    }
+    let media_series: Vec<_> = (0..m).map(|mi| scaled.media_scaled.series(mi)).collect();
+    let spend_m: Vec<f64> = (0..m).map(|mi| input.media_spend.sum_k(mi, 0..t)).collect();
 
-    let mut reach_series = vec![vec![vec![0.0; tm]; g]; r];
-    let mut freq_series = vec![vec![vec![0.0; tm]; g]; r];
-    let mut spend_rf = vec![0.0; r];
-    if let (Some(rc), Some(fr), Some(sp)) =
-        (&scaled.reach_scaled, &input.frequency, &input.rf_spend)
-    {
-        for ri in 0..r {
-            for gi in 0..g {
-                for ti in 0..tm {
-                    reach_series[ri][gi][ti] = rc.get(gi, ti, ri);
-                    freq_series[ri][gi][ti] = fr.get(gi, ti, ri);
-                }
-                for ti in 0..t {
-                    spend_rf[ri] += sp.get(gi, ti, ri);
-                }
-            }
-        }
-    }
+    let (reach_series, freq_series, spend_rf): (Vec<_>, Vec<_>, Vec<f64>) =
+        match (&scaled.reach_scaled, &input.frequency, &input.rf_spend) {
+            (Some(rc), Some(fr), Some(sp)) => (
+                (0..r).map(|ri| rc.series(ri)).collect(),
+                (0..r).map(|ri| fr.series(ri)).collect(),
+                (0..r).map(|ri| sp.sum_k(ri, 0..t)).collect(),
+            ),
+            _ => (
+                vec![vec![vec![0.0; tm]; g]; r],
+                vec![vec![vec![0.0; tm]; g]; r],
+                vec![0.0; r],
+            ),
+        };
 
     let total_media_spend: f64 = spend_m.iter().sum::<f64>() + spend_rf.iter().sum::<f64>();
     let total_paid_channels = m + r;
@@ -381,40 +312,26 @@ pub fn analyze_posterior(
         baseline_share_samples.push(base_sh);
     }
 
-    let mut channels = Vec::with_capacity(total_paid_channels);
-    for mi in 0..m {
-        let spend_share = if total_media_spend > 0.0 {
-            spend_m[mi] / total_media_spend
-        } else {
-            0.0
-        };
-        channels.push(ChannelMetrics {
-            channel_name: input.media_channels[mi].clone(),
-            total_spend: spend_m[mi],
-            spend_share,
-            incremental_outcome: SummaryStats::from_samples(&inc_samples[mi]),
-            roi: SummaryStats::from_samples(&roi_samples[mi]),
-            mroi: SummaryStats::from_samples(&mroi_samples[mi]),
-            contribution_share: SummaryStats::from_samples(&share_samples[mi]),
-        });
-    }
-    for ri in 0..r {
-        let idx = m + ri;
-        let spend_share = if total_media_spend > 0.0 {
-            spend_rf[ri] / total_media_spend
-        } else {
-            0.0
-        };
-        channels.push(ChannelMetrics {
-            channel_name: input.rf_channels[ri].clone(),
-            total_spend: spend_rf[ri],
-            spend_share,
+    let channels = input
+        .media_channels
+        .iter()
+        .zip(&spend_m)
+        .chain(input.rf_channels.iter().zip(&spend_rf))
+        .enumerate()
+        .map(|(idx, (name, &spend))| ChannelMetrics {
+            channel_name: name.clone(),
+            total_spend: spend,
+            spend_share: if total_media_spend > 0.0 {
+                spend / total_media_spend
+            } else {
+                0.0
+            },
             incremental_outcome: SummaryStats::from_samples(&inc_samples[idx]),
             roi: SummaryStats::from_samples(&roi_samples[idx]),
             mroi: SummaryStats::from_samples(&mroi_samples[idx]),
             contribution_share: SummaryStats::from_samples(&share_samples[idx]),
-        });
-    }
+        })
+        .collect();
 
     Ok(AnalysisReport {
         diagnostics,
