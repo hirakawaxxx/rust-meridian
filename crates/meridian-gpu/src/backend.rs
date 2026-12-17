@@ -830,20 +830,52 @@ impl LogPosteriorBackend for WgpuF32Backend {
             }
 
             let mut grad_m_sum_g = vec![0.0; g];
-            let s_beta: f64 = (0..g).map(|gi| grad_beta_g[gi] * beta_g_all[mi][gi]).sum();
-            let grad_roi = s_beta / roi_m[mi];
-            let grad_denom = -s_beta / denom_all[mi];
+            let grad_roi;
             let mut grad_eta = 0.0;
-
-            for gi in 0..g {
-                grad_m_sum_g[gi] = grad_denom * w_g_all[mi][gi];
-                if g > 1 {
-                    let z_idx = l.z_gm.start + gi * m + mi;
-                    let z = position[z_idx];
-                    let d_log_w = grad_beta_g[gi] * beta_g_all[mi][gi]
-                        + grad_denom * w_g_all[mi][gi] * m_sum_all[mi][gi];
-                    grad_eta += d_log_w * z;
-                    grad[z_idx] += d_log_w * eta_m[mi];
+            match self.spec.media_effects_dist {
+                MediaEffectsDist::LogNormal => {
+                    // beta_g = roi * cost * w_g / Σ_g w_g * M_g,  w_g = exp(eta * z_g)
+                    let s_beta: f64 = (0..g).map(|gi| grad_beta_g[gi] * beta_g_all[mi][gi]).sum();
+                    grad_roi = s_beta / roi_m[mi];
+                    let grad_denom = -s_beta / denom_all[mi];
+                    for gi in 0..g {
+                        grad_m_sum_g[gi] = grad_denom * w_g_all[mi][gi];
+                        if g > 1 {
+                            let z_idx = l.z_gm.start + gi * m + mi;
+                            let z = position[z_idx];
+                            let d_log_w = grad_beta_g[gi] * beta_g_all[mi][gi]
+                                + grad_denom * w_g_all[mi][gi] * m_sum_all[mi][gi];
+                            grad_eta += d_log_w * z;
+                            grad[z_idx] += d_log_w * eta_m[mi];
+                        }
+                    }
+                }
+                MediaEffectsDist::Normal => {
+                    // beta_g = bm + eta * z_g,
+                    // bm = (roi * cost - eta * Σ_g z_g M_g) / Σ_g M_g
+                    let d = denom_all[mi];
+                    let eta = eta_m[mi];
+                    let grad_bm: f64 = grad_beta_g.iter().sum();
+                    grad_roi = grad_bm * self.total_cost_m[mi] / d;
+                    let z_of = |gi: usize| {
+                        if g > 1 {
+                            position[l.z_gm.start + gi * m + mi]
+                        } else {
+                            0.0
+                        }
+                    };
+                    let bm = beta_g_all[mi][0] - eta * z_of(0);
+                    let grad_denom = -grad_bm * bm / d;
+                    for gi in 0..g {
+                        let z = z_of(gi);
+                        grad_m_sum_g[gi] = grad_denom - grad_bm * eta * z / d;
+                        if g > 1 {
+                            let z_idx = l.z_gm.start + gi * m + mi;
+                            grad_eta += grad_beta_g[gi] * z - grad_bm * z * m_sum_all[mi][gi] / d;
+                            grad[z_idx] +=
+                                eta * (grad_beta_g[gi] - grad_bm * m_sum_all[mi][gi] / d);
+                        }
+                    }
                 }
             }
             grad[l.roi_m.start + mi] += grad_roi * roi_dx[mi];
