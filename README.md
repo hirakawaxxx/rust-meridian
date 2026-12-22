@@ -134,7 +134,8 @@ flowchart LR
     Model -.-> GPU
     Backend --> Sampler["meridian-sampler\nParallel NUTS (nuts-rs)"]
     Sampler --> Analysis["meridian-analysis\nR-hat, ESS, ROI, DP Optimizer"]
-    Analysis --> CLI["meridian-cli\nrust-meridian binary"]
+    Analysis --> Report["meridian-report\nHTML reports"]
+    Report --> CLI["meridian-cli\nrust-meridian binary"]
     Analysis --> Py["meridian-py\nPyO3 Python Module"]
 ```
 
@@ -147,7 +148,8 @@ flowchart LR
 | `meridian-backend` | [`crates/meridian-backend`](crates/meridian-backend) | `LogPosteriorBackend` trait, parameter bijectors, CPU `f64` analytical adjoint gradients with thread-local scratch buffers |
 | `meridian-sampler` | [`crates/meridian-sampler`](crates/meridian-sampler) | Parallel NUTS posterior sampling (`nuts-rs` v0.19 + `rayon`) and independent prior predictive sampling |
 | `meridian-analysis` | [`crates/meridian-analysis`](crates/meridian-analysis) | Split-$\hat{R}$ / Bulk ESS diagnostics, ROI / mROI / contribution reports, DP budget optimizer (`FixedBudget`, `FlexibleTargetRoi`, `FlexibleTargetMroi`), `FittedModel` JSON persistence |
-| `meridian-cli` | [`crates/meridian-cli`](crates/meridian-cli) | `rust-meridian` CLI (`generate-sample`, `fit`, `analyze`, `optimize`) |
+| `meridian-report` | [`crates/meridian-report`](crates/meridian-report) | Self-contained HTML reports (Japanese) for a fitted model and an optimized budget: fit, contributions, ROI, response curves, model review |
+| `meridian-cli` | [`crates/meridian-cli`](crates/meridian-cli) | `rust-meridian` CLI (`generate-sample`, `fit`, `analyze`, `optimize`); `analyze` and `optimize` write HTML reports with `--out-html` |
 | `meridian-py` | [`crates/meridian-py`](crates/meridian-py) | PyO3 (`abi3-py310`) extension module `rust_meridian` with GIL release (`Python::detach`) |
 | `meridian-gpu` | [`crates/meridian-gpu`](crates/meridian-gpu) | Cross-platform `wgpu` (Metal / Vulkan) mixed-precision logp/gradient &amp; response-grid acceleration |
 

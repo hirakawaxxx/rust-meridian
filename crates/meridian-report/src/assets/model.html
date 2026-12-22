@@ -1,0 +1,77 @@
+<header><div class="wrap">
+ <div><h1>マーケティング・ミックス・モデル レポート</h1><p id="sub"></p></div>
+ <div class="meta" id="meta"></div>
+</div></header>
+<nav aria-label="セクション"><div class="wrap">
+ <a href="#summary">サマリー</a><a href="#health">モデル健全性</a><a href="#fit">モデル適合</a><a href="#contrib">貢献</a><a href="#roi">ROI と効率</a><a href="#curves">応答曲線</a><a href="#appendix">付録</a>
+ <div class="seg" role="group" aria-label="表示テーマ"><button data-t="">自動</button><button data-t="light">ライト</button><button data-t="dark">ダーク</button></div>
+</div></nav>
+<main class="wrap">
+<section id="summary">
+ <p class="kicker">サマリー</p>
+ <div id="alert"></div>
+ <p class="finding" id="finding"></p>
+ <div class="tiles" id="tiles"></div>
+ <div class="grid hero">
+  <div class="panel"><h3>チャネル別スコアカード</h3><p class="sub" id="scSub"></p><div class="sc" id="scorecard"></div></div>
+  <div class="panel"><h3 id="mixTitle"></h3><p class="sub">期間合計に占める割合（事後平均）</p><div id="shares"></div><div class="legend" id="shareLegend"></div><p class="note" id="baseNote"></p></div>
+ </div>
+</section>
+<section id="health">
+ <p class="kicker">モデル健全性</p>
+ <h2 id="healthTitle"></h2>
+ <p class="lead">Meridian の model review と同じ項目と基準で判定します。結果を読む前に、「要確認」と「不合格」の項目を確かめてください。</p>
+ <div class="panel"><div class="verdict" id="verdict"></div><div id="checks"></div></div>
+ <div class="grid g2">
+  <div class="panel"><h3>R-hat（パラメータの種類別）</h3><p class="sub">点 1 つがパラメータ 1 つ。1.2 以上は未収束</p><div class="chart" id="rhat"></div></div>
+  <div class="panel"><h3>サンプリング</h3><p class="sub">事後サンプルの量と質</p><div class="tiles small" id="mcmc"></div></div>
+ </div>
+</section>
+<section id="fit">
+ <p class="kicker">モデル適合</p>
+ <h2 id="fitTitle"></h2>
+ <p class="lead">予測が実績をどれだけ再現できているかです。最もよく当てはまるモデルが、効果の推定に最も適しているとは限りません。</p>
+ <div class="grid wide">
+  <div class="panel"><h3>予測と実績</h3><p class="sub">帯は予測の 90% 信用区間。ベースラインは、施策がなかった場合の予測</p><div class="chart" id="fitChart"></div><div class="legend" id="fitLegend"></div></div>
+  <div class="panel"><h3>適合指標</h3><p class="sub">R² は 1 に、MAPE と wMAPE は 0 に近いほど良い</p><div class="scroll"><table id="fitTable"></table></div><p class="note">wMAPE は、実績の大きさで重み付けした MAPE です。</p></div>
+ </div>
+</section>
+<section id="contrib">
+ <p class="kicker">貢献</p>
+ <h2 id="contribTitle"></h2>
+ <p class="lead">各期間の成果を、ベースラインと施策ごとの増分に分けたものです。</p>
+ <div class="panel"><h3>貢献の推移</h3><p class="sub">事後平均の積み上げ</p><div class="chart" id="area"></div><div class="legend" id="areaLegend"></div></div>
+ <div class="grid g2">
+  <div class="panel"><h3>費用の割合と増分の割合</h3><p class="sub">有料メディアの中での割合。増分の割合が費用を上回るチャネルは、平均より ROI が高い</p><div id="spendShare"></div><div class="legend"><span><i style="background:var(--axis)"></i>費用</span><span><i style="background:var(--ink)"></i>増分</span></div></div>
+  <div class="panel" id="rankPanel"><h3>四半期ごとの貢献の順位</h3><p class="sub">1 位が最大。ベースラインを含む</p><div class="scroll"><table id="rank"></table></div></div>
+ </div>
+</section>
+<section id="roi">
+ <p class="kicker">ROI と効率</p>
+ <h2 id="roiTitle"></h2>
+ <p class="lead" id="roiLead"></p>
+ <div class="grid g3">
+  <div class="panel"><h3 id="ciTitle"></h3><p class="sub" id="ciSub"></p><div id="ciRows"></div></div>
+  <div class="panel"><h3>ROI と限界 ROI</h3><p class="sub">円の大きさは費用。点線より下に離れるほど飽和が進んでいる</p><div class="chart" id="bubbleM"></div></div>
+  <div class="panel"><h3>ROI と効果</h3><p class="sub">効果は、投下量 1,000 単位（インプレッションなど）あたりの増分。左上は単価の安さ、右下は単価の高さが ROI に効いている</p><div class="chart" id="bubbleE"></div></div>
+ </div>
+ <div class="panel"><h3>チャネル別の指標</h3><div class="scroll"><table id="metrics"></table></div></div>
+</section>
+<section id="curves">
+ <p class="kicker">応答曲線</p>
+ <h2 id="curveTitle"></h2>
+ <p class="lead">出稿の時期の配分は変えずに、費用を 0〜2 倍に動かしたときの増分です。帯は 90% 信用区間、丸は現在の費用。下の棒は、広告の効果が何期先まで残るか（アドストック）を示します。</p>
+ <div class="grid g3" id="cards"></div>
+ <div class="panel" id="hillPanel"><h3>Hill 飽和曲線</h3><p class="sub">横軸は人口あたりの投下量（チャネルごとの中央値を 1 とする）。縦軸は飽和の度合いで、1 が上限</p><div class="chart" id="hill"></div><div class="legend" id="hillLegend"></div></div>
+</section>
+<section id="appendix">
+ <p class="kicker">付録</p>
+ <h2>事前分布、モデル仕様、パラメータの診断</h2>
+ <div class="grid g2">
+  <div class="panel" id="priorPanel"><h3>ROI の事前分布と事後分布</h3><p class="sub">灰色が事前、色が事後の 90% 区間。2 つがほぼ重なるチャネルは、データからの情報が少ない</p><div id="prior"></div></div>
+  <div class="panel"><h3>モデル仕様と入力</h3><table class="kv" id="spec"></table></div>
+ </div>
+ <div class="panel"><h3>パラメータ別の診断</h3><div class="scroll"><table id="params"></table></div></div>
+</section>
+</main>
+<footer><div class="wrap">項目と定義は Google Meridian の結果レポートに合わせています。区間はすべて 90% 信用区間です。</div></footer>

@@ -134,7 +134,8 @@ flowchart LR
     Model -.-> GPU
     Backend --> Sampler["meridian-sampler\n並列 NUTS (nuts-rs)"]
     Sampler --> Analysis["meridian-analysis\nR-hat・ESS・ROI・DP 最適化"]
-    Analysis --> CLI["meridian-cli\nrust-meridian バイナリ"]
+    Analysis --> Report["meridian-report\nHTML レポート"]
+    Report --> CLI["meridian-cli\nrust-meridian バイナリ"]
     Analysis --> Py["meridian-py\nPyO3 Python モジュール"]
 ```
 
@@ -147,7 +148,8 @@ flowchart LR
 | `meridian-backend` | [`crates/meridian-backend`](crates/meridian-backend) | `LogPosteriorBackend` トレイト・制約変換（bijector）・スレッドローカル再利用バッファ付き CPU `f64` 解析勾配 |
 | `meridian-sampler` | [`crates/meridian-sampler`](crates/meridian-sampler) | `nuts-rs`（v0.19）と `rayon` による並列 NUTS 事後サンプリング・独立事前サンプリング |
 | `meridian-analysis` | [`crates/meridian-analysis`](crates/meridian-analysis) | 収束診断（Split-$\hat{R}$ / Bulk ESS）・ROI/mROI/貢献度集計・DP 予算最適化・`FittedModel` JSON 保存/復元 |
-| `meridian-cli` | [`crates/meridian-cli`](crates/meridian-cli) | バイナリ `rust-meridian`（`generate-sample` / `fit` / `analyze` / `optimize`） |
+| `meridian-report` | [`crates/meridian-report`](crates/meridian-report) | 学習済みモデルと予算最適化の、1 ファイルで開ける HTML レポート（適合・貢献・ROI・応答曲線・モデルの点検） |
+| `meridian-cli` | [`crates/meridian-cli`](crates/meridian-cli) | バイナリ `rust-meridian`（`generate-sample` / `fit` / `analyze` / `optimize`）。`analyze` と `optimize` は `--out-html` で HTML レポートを書き出す |
 | `meridian-py` | [`crates/meridian-py`](crates/meridian-py) | PyO3（`abi3-py310`）拡張モジュール `rust_meridian`（`Python::detach` による GIL 解放） |
 | `meridian-gpu` | [`crates/meridian-gpu`](crates/meridian-gpu) | `wgpu`（Metal / Vulkan）による混合精度対数事後確率/勾配・応答グリッド GPU 計算 |
 
