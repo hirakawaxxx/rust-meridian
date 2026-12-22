@@ -427,6 +427,11 @@ impl CpuF64Backend {
         &self.spec
     }
 
+    /// 時間切片の補間に使うノット配置。
+    pub fn knot_basis(&self) -> &KnotBasis {
+        &self.knot_basis
+    }
+
     /// 非制約位置ベクトルから制約空間のパラメータを復元する。
     pub fn constrain(&self, position: &[f64]) -> Result<ConstrainedParams, BackendError> {
         if position.len() != self.layout.total_dim {

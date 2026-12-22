@@ -1,7 +1,7 @@
 //! `rust-meridian` CLI エントリポイント（`generate-sample` / `fit` / `analyze` / `optimize`）。
 //!
 //! Meridian 互換の `data_config` JSON および `model_spec` JSON からの読み込みと、
-//! `channel_metrics.csv`・診断 JSON・予算最適化 JSON の出力に対応する。
+//! `channel_metrics.csv`・診断 JSON・予算最適化 JSON・HTML レポートの出力に対応する。
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,6 +17,9 @@ use meridian_data::{
     write_input_data_csv_and_config,
 };
 use meridian_model::ModelSpec;
+use meridian_report::{
+    Context, model_report, optimization_report, render_model, render_optimization,
+};
 use meridian_sampler::{SampleConfig, sample_posterior};
 use thiserror::Error;
 
@@ -87,6 +90,27 @@ fn parse_opt_f64(flags: &HashMap<String, String>, key: &str) -> Result<Option<f6
             .map_err(|e| CliError::Args(format!("{key} の数値パース失敗: {e}"))),
         None => Ok(None),
     }
+}
+
+/// HTML レポートに要る、モデルの外の情報。KPI は、`--kpi-type non_revenue` でなければ売上とみなす。
+fn report_context(
+    flags: &HashMap<String, String>,
+    fitted: &FittedModel,
+) -> Result<Context, CliError> {
+    let is_revenue = match flags.get("--kpi-type").map(String::as_str) {
+        None | Some("revenue") => true,
+        Some("non_revenue") => fitted.input.revenue_per_kpi.is_some(),
+        Some(other) => {
+            return Err(CliError::Args(format!(
+                "--kpi-type は revenue か non_revenue です: {other}"
+            )));
+        }
+    };
+    Ok(Context {
+        is_revenue,
+        currency: flags.get("--currency").cloned(),
+        meta: vec![],
+    })
 }
 
 fn cmd_generate_sample(args: &[String]) -> Result<(), CliError> {
@@ -187,7 +211,21 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         fs::write(md_path, report.to_markdown())
             .map_err(|e| CliError::Io(format!("{md_path}: {e}")))?;
     }
+    if let Some(html_path) = flags.get("--out-html") {
+        let html = model_report(
+            &fitted.input,
+            &fitted.spec,
+            &constrained,
+            None,
+            &report,
+            report_context(&flags, &fitted)?,
+        )
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+        fs::write(html_path, render_model(&html))
+            .map_err(|e| CliError::Io(format!("{html_path}: {e}")))?;
+    }
     if !flags.contains_key("--out-json")
+        && !flags.contains_key("--out-html")
         && !flags.contains_key("--out-csv")
         && !flags.contains_key("--out-md")
     {
@@ -238,6 +276,20 @@ fn cmd_optimize(args: &[String]) -> Result<(), CliError> {
 
     let result = optimize_budget(&grid, scenario, budget_bins)
         .map_err(|e| CliError::Runtime(e.to_string()))?;
+    if let Some(html_path) = flags.get("--out-html") {
+        let html = optimization_report(
+            &fitted.input,
+            &fitted.spec,
+            &constrained,
+            None,
+            &result,
+            (min_mult, max_mult),
+            report_context(&flags, &fitted)?,
+        )
+        .map_err(|e| CliError::Runtime(e.to_string()))?;
+        fs::write(html_path, render_optimization(&html))
+            .map_err(|e| CliError::Io(format!("{html_path}: {e}")))?;
+    }
     let json = serde_json::to_string_pretty(&result).map_err(|e| CliError::Json(e.to_string()))?;
 
     if let Some(out_json) = flags.get("--out-json") {
@@ -296,6 +348,8 @@ mod tests {
         let report_json = tmp_dir.join("report.json");
         let metrics_csv = tmp_dir.join("channel_metrics.csv");
         let opt_json = tmp_dir.join("optimization.json");
+        let model_html = tmp_dir.join("report.html");
+        let opt_html = tmp_dir.join("optimization.html");
 
         // model_spec_kwargs / priors 形式の spec ファイルを用意
         fs::write(
@@ -349,6 +403,8 @@ mod tests {
             s(&report_json),
             "--out-csv".into(),
             s(&metrics_csv),
+            "--out-html".into(),
+            s(&model_html),
         ])
         .expect("analyze");
 
@@ -367,11 +423,16 @@ mod tests {
             "0.1".into(),
             "--out-json".into(),
             s(&opt_json),
+            "--out-html".into(),
+            s(&opt_html),
         ])
         .expect("optimize");
 
         let opt_text = fs::read_to_string(&opt_json).unwrap();
         assert!(opt_text.contains("\"optimal_total_outcome\""));
+        for path in [&model_html, &opt_html] {
+            assert!(fs::read_to_string(path).unwrap().contains("channel_0"));
+        }
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

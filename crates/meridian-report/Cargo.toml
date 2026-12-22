@@ -1,0 +1,18 @@
+[package]
+name = "meridian-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meridian-analysis.workspace = true
+meridian-backend.workspace = true
+meridian-data.workspace = true
+meridian-model.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+statrs = { version = "0.18", default-features = false }
+
+[dev-dependencies]
+meridian-sampler.workspace = true

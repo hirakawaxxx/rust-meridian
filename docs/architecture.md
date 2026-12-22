@@ -18,3 +18,4 @@
 | `meridian-backend` | `crates/meridian-backend` | `LogPosteriorBackend` トレイト定義、CPU `f64` 解析勾配実装、将来の GPU バックエンド境界 |
 | `meridian-sampler` | `crates/meridian-sampler` | `nuts-rs`（v0.19）連携・並列チェーン実行・非制約空間からの逆変換 |
 | `meridian-analysis` | `crates/meridian-analysis` | 収束診断（Split-$\hat{R}$ / ESS）・ROI / mROI 集計・応答グリッド予算最適化 |
+| `meridian-report` | `crates/meridian-report` | モデルのレポートと予算最適化のレポート（1 ファイルの HTML）。項目と判定の基準は Google Meridian に合わせる |

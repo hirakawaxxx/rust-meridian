@@ -6,6 +6,7 @@ members = [
     "crates/meridian-backend",
     "crates/meridian-sampler",
     "crates/meridian-analysis",
+    "crates/meridian-report",
     "crates/meridian-cli",
     "crates/meridian-py",
     "crates/meridian-gpu",
@@ -22,6 +23,7 @@ meridian-model = { path = "crates/meridian-model" }
 meridian-backend = { path = "crates/meridian-backend" }
 meridian-sampler = { path = "crates/meridian-sampler" }
 meridian-analysis = { path = "crates/meridian-analysis" }
+meridian-report = { path = "crates/meridian-report" }
 
 nuts-rs = "0.19"
 rand = "0.10"

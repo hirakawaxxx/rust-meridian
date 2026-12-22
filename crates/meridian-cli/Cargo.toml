@@ -13,6 +13,7 @@ meridian-analysis.workspace = true
 meridian-backend.workspace = true
 meridian-data.workspace = true
 meridian-model.workspace = true
+meridian-report.workspace = true
 meridian-sampler.workspace = true
 serde.workspace = true
 serde_json.workspace = true

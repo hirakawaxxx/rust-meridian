@@ -1,0 +1,34 @@
+<header><div class="wrap">
+ <div><h1>予算最適化レポート</h1><p id="sub"></p></div>
+ <div class="meta" id="meta"></div>
+</div></header>
+<nav aria-label="セクション"><div class="wrap">
+ <a href="#summary">サマリー</a><a href="#allocation">推奨配分</a><a href="#curves">応答曲線</a>
+ <div class="seg" role="group" aria-label="表示テーマ"><button data-t="">自動</button><button data-t="light">ライト</button><button data-t="dark">ダーク</button></div>
+</div></nav>
+<main class="wrap">
+<section id="summary">
+ <p class="kicker">サマリー</p>
+ <div id="alert"></div>
+ <p class="finding" id="finding"></p>
+ <p class="lead" id="lead"></p>
+ <div class="tiles" id="tiles"></div>
+ <div class="grid g2">
+  <div class="panel"><h3>費用の変化</h3><p class="sub">最適化前からの増減</p><div id="spendDelta"></div></div>
+  <div class="panel"><h3 id="outTitle"></h3><p class="sub">チャネル別の増減。合計が最適化による改善幅</p><div id="outDelta"></div></div>
+ </div>
+</section>
+<section id="allocation">
+ <p class="kicker">推奨配分</p>
+ <h2 id="allocTitle"></h2>
+ <div class="panel"><h3>配分の比較</h3><p class="sub">費用全体に占める割合</p><div id="shares"></div><div class="legend" id="shareLegend"></div></div>
+ <div class="panel"><h3>チャネル別の前後比較</h3><p class="sub">「前 → 後」の順。範囲は、最適化で動かしてよいとした費用の下限と上限</p><div class="scroll"><table id="table"></table></div></div>
+</section>
+<section id="curves">
+ <p class="kicker">応答曲線</p>
+ <h2 id="curveTitle"></h2>
+ <p class="lead">出稿の時期の配分は変えずに、費用だけを動かしたときの増分です。帯は 90% 信用区間、網掛けは動かしてよいとした範囲、中抜きの丸が最適化前、塗りつぶしの丸が最適化後の費用です。</p>
+ <div class="grid g3" id="cards"></div>
+</section>
+</main>
+<footer><div class="wrap">配分は、事後平均の応答曲線をもとに決めています（Google Meridian と同じ方法）。最適な配分そのものには区間が付きません。増分の区間は 90% 信用区間です。</div></footer>
