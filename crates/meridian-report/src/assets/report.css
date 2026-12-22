@@ -16,7 +16,7 @@
 --s1:var(--rm-channel-1,light-dark(#257de0,#338ced));--s2:var(--rm-channel-2,light-dark(#f47230,#e76624));--s3:var(--rm-channel-3,light-dark(#00b894,#00a888));--s4:var(--rm-channel-4,light-dark(#f2a600,#d28e05));--s5:var(--rm-channel-5,light-dark(#ee7fac,#e24d8b));--s6:var(--rm-channel-6,light-dark(#008a17,#0aac23));--s7:var(--rm-channel-7,light-dark(#6a4ce2,#9887ef));--s8:var(--rm-channel-8,light-dark(#ec4647,#eb6263));
 --good:var(--rm-status-good,#0aac23);--warn:var(--rm-status-caution,#fbb315);--bad:var(--rm-status-bad,#dc3c3d);
 --up:var(--rm-delta-up,light-dark(#1d6fd1,#4b9cf0));--down:var(--rm-delta-down,light-dark(#c8362b,#ff7b6b));
---name:8.5em}
+--name:clamp(8.5em,var(--longest,0px),11.5em)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
@@ -93,7 +93,8 @@ svg .lbl{fill:var(--ink)}
 .ci .p{position:absolute;top:4px;width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 0 2px var(--surface);margin-left:-5px}
 .ci .ref{position:absolute;top:0;bottom:0;border-left:1px dashed var(--axis)}
 .ci .prior{position:absolute;top:1px;height:3px;background:var(--axis);border-radius:2px}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:7px}
+.nm{display:inline-flex;align-items:baseline}
+.dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:7px}
 .ck{display:grid;grid-template-columns:7.2em minmax(0,10em) minmax(0,1fr) minmax(0,12em);gap:4px 14px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--grid);font-size:14px}
 .ck:last-child{border-bottom:0}
 .ck .m{color:var(--ink2);font-size:13px;text-align:right;overflow-wrap:anywhere}

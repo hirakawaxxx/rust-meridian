@@ -16,12 +16,14 @@ const ratio=v=>!ok(v)?'—':fix(v,Math.abs(v)>=100?0:Math.abs(v)>=1||v===0?2:Mat
 const signed=(v,f)=>!ok(v)?'—':(v>0?'+':v<0?'−':'±')+f(Math.abs(v));
 const status={pass:['✓','問題なし'],review:['!','要確認'],fail:['✕','不合格']};
 const st=s=>`<span class="st ${s}"><b>${status[s][0]}</b>${status[s][1]}</span>`;
-const dot=c=>`<span class="dot" style="--c:${c.col}"></span>${c.h}`;
+const dot=c=>`<span class="nm"><span class="dot" style="--c:${c.col}"></span><span>${c.h}</span></span>`;
 const names=l=>l.map(c=>c.name).join('、');
 const desc=(l,f)=>[...l].sort((a,b)=>f(b)-f(a));
 const sum=l=>l.reduce((a,b)=>a+b,0);
 // 8 色を入力順に割り当て、9 番目からは同じ灰色にする
-const paint=l=>l.forEach((c,i)=>{c.h=esc(c.name);c.col=i<8?`var(--s${i+1})`:'var(--other)'});
+const paint=l=>{l.forEach((c,i)=>{c.h=esc(c.name);c.col=i<8?`var(--s${i+1})`:'var(--other)'});
+ // 名前の列は、いちばん長い名前に合わせて広げる（上限は CSS）
+ document.documentElement.style.setProperty('--longest',Math.ceil(Math.max(...l.map(c=>textWidth(c.name)))*1.2+20)+'px')};
 const meta=sub=>{$('sub').textContent=sub;$('meta').innerHTML=D.context.meta.map(([k,v])=>`<span>${esc(k)} <b>${esc(v)}</b></span>`).join('')};
 const tiles=(id,l)=>{$(id).innerHTML=l.map(([k,v,d])=>`<div class="tile"><div class="l">${k}</div><div class="v num">${v}</div>${d?`<div class="d">${d}</div>`:''}</div>`).join('')};
 const table=(id,head,rows)=>{$(id).innerHTML=`<thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr${r.sum?' class="sum"':''}>${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody>`};

@@ -38,6 +38,7 @@ table('table',['チャネル','費用','変化','範囲','割合',INC,'最適化
 // ---------- 応答曲線 ----------
 const drawn=chs.filter(c=>c.curve.spend.length),top=desc(chs.filter(c=>ok(c.optimized.mroi)),c=>c.optimized.mroi)[0];
 $('curves').hidden=!drawn.length;
-if(top)$('curveTitle').textContent=`最適化後に限界 ROI が最も高いのは${top.name}（${ratio(top.optimized.mroi)}）`;
+const even=top&&chs.every(c=>!ok(c.optimized.mroi)||c.optimized.mroi>top.optimized.mroi*.98);
+if(top)$('curveTitle').textContent=even&&chs.length>1?`最適化後の限界 ROI は、どのチャネルもほぼ同じ（${ratio(top.optimized.mroi)}）`:`最適化後に限界 ROI が最も高いのは${top.name}（${ratio(top.optimized.mroi)}）`;
 $('cards').innerHTML=drawn.map((c,i)=>`<div class="panel"><h3>${dot(c)}</h3><div class="chart" id="cv${i}"></div><div class="cvst"><span>費用 ${two(c,a=>spend(a.spend))}</span><span class="${moved(c)?tone(c.dS):''}">${change(c)}</span><span>限界 ROI ${two(c,a=>ratio(a.mroi))}</span></div></div>`).join('');
 drawn.forEach((c,i)=>curveChart($('cv'+i),c,c.curve,[{x:c.planned.spend,y:inc(c.planned),label:'最適化前'},{x:c.optimized.spend,y:inc(c.optimized),label:'最適化後',fill:true}],[c.spend_lower,c.spend_upper]));
